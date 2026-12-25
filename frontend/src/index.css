@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+    background-color: #FAF6EE;
+    background-image:
+      radial-gradient(circle at 8% 12%, rgba(163, 230, 53, 0.14), transparent 36%),
+      radial-gradient(circle at 92% 4%, rgba(20, 59, 42, 0.09), transparent 40%);
+    min-height: 100vh;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Fraunces', Georgia, serif;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply bg-white/80 backdrop-blur-md border border-forest-900/10 shadow-glass;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-forest-800 px-5 py-2.5 text-sm font-semibold text-cream-50 shadow-card transition-all duration-200 hover:bg-forest-900 hover:shadow-lift active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-accent {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-limeaccent-400 px-5 py-2.5 text-sm font-bold text-forest-950 shadow-card transition-all duration-200 hover:bg-limeaccent-300 hover:shadow-lift active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-forest-900/15 bg-white/70 px-4 py-2 text-sm font-medium text-forest-900 transition-all duration-200 hover:bg-white hover:border-forest-800/30;
+  }
+}
+
+/* Smooth scrollbar for chat stream */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 59, 42, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

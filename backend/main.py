@@ -1,0 +1,94 @@
+"""FastAPI application entry point for Twiggy Genie.
+
+Serves:
+- REST Commerce & Agent API under /api/*
+- Evaluation contract token issuer at POST /api/eval/token
+- Authenticated Streamable HTTP MCP endpoint at /mcp (Bearer token per user)
+- Optional built React SPA from frontend/dist for single-URL deployment
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import APP_NAME, APP_VERSION, BASE_DIR, CORS_ORIGINS
+from backend.database import init_db, session_scope
+from backend.routes import agent, auth, cart, dishes, eval as eval_route, orders, restaurants, system
+from backend.services.dataset_loader import import_dataset_to_db
+from mcp_server.server import get_authenticated_mcp_asgi_app, mounted_mcp
+
+mcp_asgi_app = get_authenticated_mcp_asgi_app(mounted_mcp)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Initialize SQLite schema, seed dataset idempotently, and manage MCP session lifecycle."""
+    init_db()
+    with session_scope() as db:
+        summary = import_dataset_to_db(db)
+        print(
+            f"[Twiggy Genie] DB ready: {summary['db_restaurant_count']} restaurants, "
+            f"{summary['db_dish_count']} dishes (verified={summary['verified']})"
+        )
+    async with mounted_mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(
+    title=f"{APP_NAME} API",
+    version=APP_VERSION,
+    description=(
+        "AI-Powered Conversational Food Ordering Platform using Model Context Protocol (MCP) "
+        "and LangGraph. Built for India AI Open 2026 Round 2."
+    ),
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(system.router)
+app.include_router(eval_route.router)
+app.include_router(auth.router)
+app.include_router(restaurants.router)
+app.include_router(dishes.router)
+app.include_router(cart.router)
+app.include_router(orders.router)
+app.include_router(agent.router)
+
+# Mount authenticated Streamable HTTP MCP server right at /mcp on the same live URL
+app.mount("/mcp", mcp_asgi_app)
+
+# Serve built React frontend in single-service deployments (Docker / Render / Railway)
+_DIST_DIR = Path(BASE_DIR) / "frontend" / "dist"
+if _DIST_DIR.exists() and (_DIST_DIR / "index.html").exists():
+    _assets = _DIST_DIR / "assets"
+    if _assets.exists():
+        app.mount("/assets", StaticFiles(directory=str(_assets)), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def serve_spa_root():
+        return FileResponse(str(_DIST_DIR / "index.html"))
+else:
+    @app.get("/", tags=["System"])
+    def root():
+        return {
+            "name": APP_NAME,
+            "tagline": "Your AI Food Companion",
+            "version": APP_VERSION,
+            "docs": "/docs",
+            "health": "/api/health",
+            "mcp_endpoint": "/mcp",
+            "eval_token_endpoint": "/api/eval/token",
+        }
