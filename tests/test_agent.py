@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.config import DATA_DIR
-from backend.main import app
 
 
 def _check_intent_expectation(intent_obj: dict, resp: dict) -> tuple[bool, list[str]]:
@@ -66,29 +66,47 @@ def _check_intent_expectation(intent_obj: dict, resp: dict) -> tuple[bool, list[
     return len(failures) == 0, failures
 
 
-def test_evaluate_all_40_intents():
+def test_evaluate_all_40_intents(client: TestClient):
     intents_path = Path(DATA_DIR) / "intents.json"
     intents = json.loads(intents_path.read_text(encoding="utf-8"))
     assert len(intents) == 40
 
+    # Create and authenticate a dedicated test user (preserves strict endpoint auth)
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "email": f"agent_eval_{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Agent Eval User",
+            "password": "EvalPassword!123",
+            "city": "Bengaluru",
+            "address": "MG Road, Bengaluru",
+            "diet": "veg",
+            "allergens": [],
+            "default_budget": 1000.0,
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    headers = {"X-User-Token": reg.json()["token"]}
+
     passed = 0
     failed_details: list[dict] = []
 
-    with TestClient(app) as client:
-        for item in intents:
-            res = client.post(
-                "/api/agent/chat",
-                json={
-                    "message": item["text"],
-                    "override_profile": item["profile"],
-                },
-            )
-            assert res.status_code == 200, f"Intent {item['id']} HTTP {res.status_code}: {res.text}"
-            data = res.json()
-            ok, reasons = _check_intent_expectation(item, data)
-            if ok:
-                passed += 1
-            else:
-                failed_details.append({"id": item["id"], "text": item["text"], "reasons": reasons})
+    for item in intents:
+        res = client.post(
+            "/api/agent/chat",
+            headers=headers,
+            json={
+                "message": item["text"],
+                "session_id": f"eval-intent-{item['id']}-{uuid.uuid4().hex[:6]}",
+                "override_profile": item["profile"],
+            },
+        )
+        assert res.status_code == 200, f"Intent {item['id']} HTTP {res.status_code}: {res.text}"
+        data = res.json()
+        ok, reasons = _check_intent_expectation(item, data)
+        if ok:
+            passed += 1
+        else:
+            failed_details.append({"id": item["id"], "text": item["text"], "reasons": reasons})
 
     assert passed == 40, f"{len(failed_details)}/40 intents failed: {failed_details[:5]}"

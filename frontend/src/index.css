@@ -47,3 +47,66 @@
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Dual-handle price range slider */
+.price-range-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  pointer-events: none;
+  background: transparent;
+}
+.price-range-thumb::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  pointer-events: auto;
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #143B2A;
+  border: 2.5px solid #A3E635;
+  box-shadow: 0 2px 6px rgba(20, 59, 42, 0.28);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.price-range-thumb::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+.price-range-thumb::-moz-range-thumb {
+  pointer-events: auto;
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #143B2A;
+  border: 2.5px solid #A3E635;
+  box-shadow: 0 2px 6px rgba(20, 59, 42, 0.28);
+  cursor: pointer;
+}
+
+/* 22Yards-style bottom-right Add to Cart notification slide-in */
+@keyframes cart-toast-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-cart-toast {
+  animation: cart-toast-slide-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes cart-toast-progress {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.animate-cart-progress {
+  animation: cart-toast-progress 5s linear forwards;
+}

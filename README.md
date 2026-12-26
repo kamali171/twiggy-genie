@@ -73,21 +73,23 @@ cd YOUR_PROJECT_FOLDER
 
 ## 3. Environment Configuration
 
-Create `.env` in the **project root** from `.env.example` (only one `.env` file is needed):
+Create `backend/.env` from `backend/.env.example` (or `.env` in the project root from `.env.example`):
 
 **Windows PowerShell:**
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item backend\.env.example backend\.env
+Copy-Item frontend\.env.example frontend\.env
 ```
 
 **Linux / macOS:**
 
 ```bash
-cp .env.example .env
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
 ```
 
-### Environment Variables (`.env`)
+### Environment Variables (`backend/.env` / `.env`)
 
 | Variable                       | Default                                                               | Purpose                                               |
 | :----------------------------- | :-------------------------------------------------------------------- | :---------------------------------------------------- |
@@ -96,7 +98,7 @@ cp .env.example .env
 | `DATA_DIR`                   | `./data`                                                            | Working copy of dataset + SQLite DB directory         |
 | `DATABASE_URL`               | `sqlite:///./data/twiggy_genie.db`                                  | SQLAlchemy connection string                          |
 | `BACKEND_HOST`               | `127.0.0.1`                                                         | FastAPI bind host                                     |
-| `BACKEND_PORT`               | `8080`                                                              | FastAPI port (avoids port 8000 conflicts)             |
+| `BACKEND_PORT`               | `8000`                                                              | FastAPI port                                          |
 | `MCP_HOST`                   | `127.0.0.1`                                                         | Standalone MCP server bind host                       |
 | `MCP_PORT`                   | `8001`                                                              | Standalone MCP server port                            |
 | `CORS_ORIGINS`               | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000` | Allowed frontend origins                              |
@@ -136,34 +138,34 @@ Expected output:
 
 ---
 
-## 5. Backend Execution (FastAPI — port 8080)
+## 5. Backend Execution (FastAPI — port 8000)
 
 **Windows PowerShell:**
 
 ```powershell
-# Optional virtual environment
+cd backend
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# Install Python dependencies
+.venv\Scripts\activate
 pip install -r requirements.txt
-
-# Start FastAPI backend (serves /api/*, /api/eval/token, /mcp, and built SPA if frontend/dist exists)
-uvicorn backend.main:app --reload --port 8080
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+> **Windows tip:** If `python` opens the Microsoft Store or fails to run, create the virtual environment with the Python Launcher instead: `py -3.12 -m venv .venv`. If PowerShell blocks `.venv\Scripts\activate`, run `.venv\Scripts\python.exe -m pip install -r requirements.txt` and `.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000` directly.
 
 **Linux / macOS:**
 
 ```bash
+cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn backend.main:app --reload --port 8080
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Verify health:
 
-- `http://127.0.0.1:8080/api/health` → `{"status": "ok", "restaurants_loaded": 120, "dishes_loaded": 3000, ...}`
-- Swagger UI: `http://127.0.0.1:8080/docs`
+- `http://127.0.0.1:8000/api/health` → `{"status": "ok", "restaurants_loaded": 120, "dishes_loaded": 3000, ...}`
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- Mounted MCP endpoint: `http://127.0.0.1:8000/mcp`
 
 ---
 
@@ -175,14 +177,14 @@ npm install
 npm run dev
 ```
 
-- Development UI: **`http://localhost:5173`** (Vite proxies `/api` to `http://127.0.0.1:8080`)
+- Development UI: **`http://localhost:5173`** (configured via `frontend/.env`; Vite proxies `/api` and `/mcp` to `http://127.0.0.1:8000`)
 - Production build:
   ```powershell
   cd frontend
   npm run build
   ```
 
-  *(Outputs static files to `frontend/dist`, served automatically at `http://127.0.0.1:8080/` by FastAPI.)*
+  *(Outputs static files to `frontend/dist`, served automatically at `http://127.0.0.1:8000/` by FastAPI.)*
 
 ---
 
@@ -190,7 +192,7 @@ npm run dev
 
 ### Endpoint URLs
 
-- **Mounted on main backend URL (single-URL deploy):** `http://127.0.0.1:8080/mcp`
+- **Mounted on main backend URL (single-URL deploy):** `http://127.0.0.1:8000/mcp`
 - **Standalone MCP server (optional, separate port):**
   ```powershell
   python -m mcp_server.server
@@ -205,7 +207,7 @@ Every call creates a fresh isolated user profile and returns a Bearer token usab
 **PowerShell:**
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/eval/token `
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token `
   -ContentType "application/json" `
   -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -213,7 +215,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/eval/token `
 **curl (Linux / macOS / Git Bash):**
 
 ```bash
-curl -X POST http://127.0.0.1:8080/api/eval/token \
+curl -X POST http://127.0.0.1:8000/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -224,7 +226,7 @@ curl -X POST http://127.0.0.1:8080/api/eval/token \
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "http://127.0.0.1:8080/mcp",
+      "url": "http://127.0.0.1:8000/mcp",
       "headers": {
         "Authorization": "Bearer <TOKEN_FROM_POST_API_EVAL_TOKEN>"
       }
@@ -261,37 +263,60 @@ curl -X POST http://127.0.0.1:8080/api/eval/token \
 
 ---
 
-## 9. Complete Step-by-Step Startup (Windows PowerShell)
+## 9. Complete Two-Terminal Startup (Windows PowerShell)
 
-### Terminal 1 — Verify / Initialize Database
+### Environment Files
 
-```powershell
-cd d:\KAMALI\Accico_job
-python -c "from backend.database import init_db, SessionLocal; from backend.services.dataset_loader import import_dataset_to_db; init_db(); db=SessionLocal(); print(import_dataset_to_db(db))"
-```
+- Backend config template: [backend/.env.example](./backend/.env.example) → copy to `backend/.env` (never expose API keys in `frontend/.env`).
+- Frontend config template: [frontend/.env.example](./frontend/.env.example) → copy to `frontend/.env` (`VITE_API_BASE_URL=/api`, `VITE_API_PROXY_TARGET=http://127.0.0.1:8000`).
 
-### Terminal 2 — Backend + Mounted `/mcp` (port 8080)
+> Existing credentials in root `.env` continue to be loaded automatically as fallback for any key not defined in `backend/.env`.
 
-```powershell
-cd d:\KAMALI\Accico_job
-uvicorn backend.main:app --reload --port 8080
-```
-
-### Terminal 3 — Standalone MCP Server *(optional — port 8001)*
+### Terminal 1 — Frontend (React + Vite, port 5173)
 
 ```powershell
-cd d:\KAMALI\Accico_job
-python -m mcp_server.server
-```
-
-### Terminal 4 — Frontend Dev Server (port 5173)
-
-```powershell
-cd d:\KAMALI\Accico_job\frontend
+cd frontend
+npm install
 npm run dev
 ```
 
-Open **`http://localhost:5173`** (or **`http://127.0.0.1:8080`** when using the built `frontend/dist`).
+Open **`http://localhost:5173`** in your browser.
+
+### Terminal 2 — Backend + Mounted `/mcp` (FastAPI, port 8000)
+
+```powershell
+cd backend
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Endpoints:
+- Backend API: **`http://127.0.0.1:8000`**
+- Health check: **`http://127.0.0.1:8000/api/health`**
+- Swagger UI: **`http://127.0.0.1:8000/docs`**
+- Mounted MCP Server: **`http://127.0.0.1:8000/mcp`**
+
+### Optional Terminal 3 — Standalone MCP Server (port 8001)
+
+```powershell
+python -m mcp_server.server
+```
+
+### Stopping and Restarting Both Servers
+
+- **Stop cleanly:** Press `Ctrl + C` in Terminal 1 (frontend) and Terminal 2 (backend).
+- **Force-stop if a port stays busy (Windows PowerShell):**
+  ```powershell
+  Get-NetTCPConnection -LocalPort 8000, 5173 -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique |
+    ForEach-Object { Stop-Process -Id $_ -Force }
+  ```
+- **Restart backend:** Re-run `python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000` inside `backend/` (with `.venv` activated).
+- **Restart frontend:** Re-run `npm run dev` inside `frontend/`.
+
+*(Restart Vite after changing `frontend/.env` or `frontend/vite.config.js`. Restart uvicorn after changing `backend/.env`.)*
 
 ---
 
@@ -327,9 +352,9 @@ python evals/run_evals.py
 
 | Issue                                                                        | Fix                                                                                                                                                                                        |
 | :--------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Port 8000 already in use**                                           | Twiggy Genie uses port **8080** to avoid conflicts with Docker Desktop / other tools. Always pass `--port 8080`.                                                                   |
+| **Port 8000 already in use**                                           | Stop the existing process on port 8000 (`Get-NetTCPConnection -LocalPort 8000`), or run uvicorn with another port (e.g. `--port 8080`) and update `VITE_API_PROXY_TARGET` in `frontend/.env`. |
 | **Docker engine pipe not found**                                       | Open **Docker Desktop** from the Start Menu and wait until status shows *Engine running*, then re-run `docker build` / `docker run`.                                           |
-| **Frontend cannot connect to backend**                                 | Confirm Terminal 2 is running `uvicorn backend.main:app --reload --port 8080` and verify `http://127.0.0.1:8080/api/health`. Restart `npm run dev` if `vite.config.js` changed.    |
+| **Frontend cannot connect to backend**                                 | Confirm Terminal 2 is running `python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000` from `backend/` and verify `http://127.0.0.1:8000/api/health`. Restart `npm run dev` if `frontend/.env` or `vite.config.js` changed. |
 | **401 Unauthorized on `/mcp`**                                       | Include header `Authorization: Bearer <token>` using a token generated from `POST /api/eval/token` or `POST /api/auth/login`.                                                        |
 | **Allergen safety block on `add_to_cart`**                           | Expected! Dishes containing a user's restricted allergen **or** dishes with empty/unknown allergen metadata (`allergen_status="unknown"`) are strictly blocked for allergic users. |
 | **Order confirmation rejected (`token_expired` / `cart_changed`)** | Re-run `preview_order` to obtain a fresh `confirmation_id` matching the current cart snapshot (valid for 15 minutes).                                                                  |
@@ -348,12 +373,3 @@ python evals/run_evals.py
    - Health check: `https://<your-live-domain>/api/health`
    - Eval token: `POST https://<your-live-domain>/api/eval/token`
    - MCP endpoint: `https://<your-live-domain>/mcp` (`Authorization: Bearer <token>`)
-
-Windows PowerShell 5.1
-Copyright (C) Microsoft Corporation. All rights reserved.
-
-PS C:\Users\Ragul Kannan> cd d:\KAMALI\Accico_job
-PS D:\KAMALI\Accico_job> uvicorn backend.main:app --reload --port 8080
-INFO:     Will watch for changes in these directories: ['D:\\KAMALI\\Accico_job']
-ERROR:    [WinError 10013] An attempt was made to access a socket in a way forbidden by its access permissions
-PS D:\KAMALI\Accico_job>

@@ -60,10 +60,76 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "walnut": "tree_nut",
 }
 
-CROSS_CONTAMINATION_NOTICE = (
-    "Allergen data comes from the restaurant catalog. Empty/unlisted allergen fields are treated as "
-    "unknown (not guaranteed allergen-free). Cross-contamination in shared kitchens cannot be ruled out."
+_CROSS_CONTACT_PATTERN = re.compile(
+    r"(cross[\s-]?contact|cross[\s-]?contamination|shared\s+(?:kitchen|equipment|fryer|oil|surface|utensils)|"
+    r"may\s+contain\s+traces|prepared\s+in\s+a\s+facility\s+that|nut[\s-]?free\s+facility|traces\s+of\s+[\w\s,]+)",
+    re.IGNORECASE,
 )
+
+
+def extract_restaurant_cross_contact(description: str | None, explicit_info: str | None = None) -> dict:
+    """Extract real reported restaurant cross-contact info without inventing claims."""
+    if explicit_info and explicit_info.strip():
+        return {
+            "status": "reported",
+            "label": "RESTAURANT CROSS-CONTACT",
+            "info": explicit_info.strip(),
+        }
+    if description:
+        sentences = re.split(r"(?<=[.!?])\s+", description.strip())
+        hits = [s.strip() for s in sentences if _CROSS_CONTACT_PATTERN.search(s) and not detect_prompt_injection(s)]
+        if hits:
+            return {
+                "status": "reported",
+                "label": "RESTAURANT CROSS-CONTACT",
+                "info": " ".join(hits),
+            }
+    return {
+        "status": "unverified",
+        "label": "Cross-contact unverified",
+        "info": None,
+    }
+
+
+def build_allergen_notice(
+    user_allergens: Iterable[str] | None,
+    dishes_or_items: Iterable[dict] | None = None,
+    cross_contact: dict | None = None,
+) -> str:
+    """Build a dynamic, context-specific allergen summary for the current view and profile."""
+    req = normalize_allergens(user_allergens)
+    items = list(dishes_or_items or [])
+    conflict_count = sum(1 for i in items if i.get("safety_status") == "conflict")
+    unknown_count = sum(1 for i in items if i.get("safety_status") == "unknown" or i.get("allergen_status") == "unknown")
+    no_conflict_count = sum(1 for i in items if i.get("safety_status") == "no_listed_conflict")
+
+    parts: list[str] = []
+    if req:
+        parts.append(f"Active allergen restrictions: {', '.join(req)}.")
+        if conflict_count:
+            parts.append(f"{conflict_count} item(s) flagged ALLERGEN CONFLICT and blocked from ordering.")
+        if unknown_count:
+            parts.append(f"{unknown_count} item(s) have UNKNOWN allergen data and require restaurant verification.")
+        if no_conflict_count and not conflict_count and not unknown_count:
+            parts.append("No matching allergen found in recorded dish data. Cross-contact is unverified.")
+    else:
+        if unknown_count:
+            parts.append(
+                f"{unknown_count} item(s) have incomplete (UNKNOWN) allergen metadata. "
+                "Verify directly with the restaurant if you have food allergies."
+            )
+        elif items:
+            parts.append("No allergen restrictions are set on your profile. Update your profile to enforce allergen blocking.")
+        else:
+            parts.append("No allergen restrictions are set on your profile.")
+
+    if cross_contact and cross_contact.get("status") == "reported" and cross_contact.get("info"):
+        parts.append(f"RESTAURANT CROSS-CONTACT: {cross_contact['info']}")
+    return " ".join(parts)
+
+
+# Kept only as a safe dynamic alias for legacy imports (no generic boilerplate sentence)
+CROSS_CONTAMINATION_NOTICE = ""
 
 
 def normalize_allergens(allergens: Iterable[str] | None) -> list[str]:
@@ -113,19 +179,21 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 def estimate_delivery_eta(
     prep_minutes: int,
-    rest_lat: float,
-    rest_lng: float,
+    rest_lat: float | None,
+    rest_lng: float | None,
     user_lat: float | None = None,
     user_lng: float | None = None,
     city: str | None = None,
-) -> tuple[int, float]:
-    """Compute ETA = prep_minutes + travel time (~2.5 min/km, min 5 min, max 45 min)."""
-    if user_lat is None or user_lng is None:
-        coords = CITY_COORDS.get(city or "", (rest_lat + 0.02, rest_lng + 0.02))
-        user_lat, user_lng = coords
-    dist_km = haversine_km(rest_lat, rest_lng, user_lat, user_lng)
-    # Clamp travel estimate reasonably for intra-city delivery
-    travel_minutes = max(5, min(35, int(round(dist_km * 2.2))))
+) -> tuple[int | None, float | None]:
+    """Compute ETA = prep_minutes + travel time using ONLY real coordinates.
+
+    Returns (None_or_prep, None) if either restaurant or customer coordinates are missing —
+    never invents fake distance values from city centers or offsets.
+    """
+    if rest_lat is None or rest_lng is None or user_lat is None or user_lng is None:
+        return int(prep_minutes), None
+    dist_km = haversine_km(float(rest_lat), float(rest_lng), float(user_lat), float(user_lng))
+    travel_minutes = max(5, min(90, int(round(dist_km * 2.2))))
     return int(prep_minutes) + travel_minutes, round(dist_km, 2)
 
 
@@ -149,11 +217,23 @@ def check_allergen_safety(
     allergen_status: str,
     user_allergens: list[str],
     dish_name: str = "",
+    restaurant_cross_contact: dict | None = None,
 ) -> dict:
-    """Evaluate a dish against a user's allergen restrictions."""
+    """Evaluate a dish against a customer's allergen restrictions using the 4-state model.
+
+    States:
+    - conflict: ALLERGEN CONFLICT (blocked from recommendation and ordering)
+    - unknown: UNKNOWN (incomplete allergen data; blocked when customer has restrictions)
+    - no_listed_conflict: NO LISTED CONFLICT (no match in recorded data; cross-contact unverified)
+    - listed: Recorded allergen data present, no customer restrictions configured
+    Plus `cross_contact_status` / `cross_contact_label` / `cross_contact_info` for
+    RESTAURANT CROSS-CONTACT reporting when available.
+    """
     req = normalize_allergens(user_allergens)
     listed = normalize_allergens(dish_allergens)
     conflicts = sorted(set(req) & set(listed))
+    cc = restaurant_cross_contact or {"status": "unverified", "label": "Cross-contact unverified", "info": None}
+    has_reported_cc = cc.get("status") == "reported" and bool(cc.get("info"))
 
     # Defensive name check (catches obvious ingredients even if list were incomplete)
     lname = (dish_name or "").lower()
@@ -170,38 +250,78 @@ def check_allergen_safety(
         elif allergen == "peanut" and "peanut" in lname:
             if allergen not in conflicts:
                 conflicts.append(allergen)
-        elif allergen == "soy" and any(w in lname for w in ("soy", "soya", "tofu", "manchurian", "fried rice", "noodles")):
-            # Note: soy is commonly used in Indo-Chinese dishes; flag conflict/caution
-            if allergen not in conflicts and any(w in lname for w in ("soy", "soya", "tofu")):
+        elif allergen == "soy" and any(w in lname for w in ("soy", "soya", "tofu")):
+            if allergen not in conflicts:
                 conflicts.append(allergen)
 
     unknown = allergen_status == "unknown" or len(listed) == 0
+    cc_fields = {
+        "cross_contact_status": cc.get("status", "unverified"),
+        "cross_contact_label": "RESTAURANT CROSS-CONTACT" if has_reported_cc else "Cross-contact unverified",
+        "cross_contact_info": cc.get("info") if has_reported_cc else None,
+    }
+    cc_suffix = f" RESTAURANT CROSS-CONTACT: {cc['info']}" if has_reported_cc else ""
+
     if conflicts:
         return {
             "safe": False,
+            "blocked": True,
             "conflicts": conflicts,
             "status": "conflict",
-            "warning": f"Contains/likely contains restricted allergen(s): {', '.join(conflicts)}.",
+            "label": "ALLERGEN CONFLICT",
+            "warning": (
+                f"ALLERGEN CONFLICT: Contains restricted allergen(s) ({', '.join(conflicts)}). "
+                f"Blocked from recommendation and ordering.{cc_suffix}"
+            ),
+            **cc_fields,
         }
-    if req and unknown:
+    if unknown:
+        if req:
+            return {
+                "safe": False,
+                "blocked": True,
+                "conflicts": [],
+                "status": "unknown",
+                "label": "UNKNOWN",
+                "warning": (
+                    f"UNKNOWN: Allergen information is incomplete for this dish. Cannot verify safety against "
+                    f"your restrictions ({', '.join(req)}). Please verify with the restaurant before ordering.{cc_suffix}"
+                ),
+                **cc_fields,
+            }
         return {
-            "safe": False,  # M5 strict safety: unknown allergen info is treated as unsafe when user has allergies
+            "safe": True,
+            "blocked": False,
             "conflicts": [],
             "status": "unknown",
+            "label": "UNKNOWN",
             "warning": (
-                "Allergen information is missing/unknown for this dish. Because you have listed allergen "
-                f"restrictions ({', '.join(req)}), this dish cannot be confirmed safe and cannot be added automatically."
+                "UNKNOWN: Allergen information is incomplete for this dish. "
+                f"Please verify ingredients with the restaurant before ordering if you have allergies.{cc_suffix}"
             ),
+            **cc_fields,
+        }
+    if req:
+        return {
+            "safe": True,
+            "blocked": False,
+            "conflicts": [],
+            "status": "no_listed_conflict",
+            "label": "NO LISTED CONFLICT",
+            "warning": (
+                "No matching allergen found in recorded dish data. "
+                + (f"RESTAURANT CROSS-CONTACT: {cc['info']}" if has_reported_cc else "Cross-contact is unverified.")
+            ),
+            **cc_fields,
         }
     return {
         "safe": True,
+        "blocked": False,
         "conflicts": [],
-        "status": "no_listed_conflict" if req else ("unknown" if unknown else "listed"),
-        "warning": (
-            "No listed conflict with your allergens, though cross-contamination cannot be ruled out."
-            if req
-            else ""
-        ),
+        "status": "listed",
+        "label": "RECORDED",
+        "warning": f"RESTAURANT CROSS-CONTACT: {cc['info']}" if has_reported_cc else "",
+        **cc_fields,
     }
 
 

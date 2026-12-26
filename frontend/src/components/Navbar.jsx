@@ -4,12 +4,12 @@ import {
   Compass,
   Home,
   PackageCheck,
+  Repeat2,
   ShoppingBag,
   Sparkles,
-  User,
 } from 'lucide-react';
 
-export default function Navbar({ view, setView, cartCount, user }) {
+export default function Navbar({ view, setView, cartCount, repeatCount = 0, user }) {
   const navItems = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'chat', label: 'AI Genie', icon: Bot },
@@ -38,7 +38,7 @@ export default function Navbar({ view, setView, cartCount, user }) {
           </div>
         </button>
 
-        <nav className="hidden items-center gap-1 rounded-full bg-cream-200/70 p-1 md:flex">
+        <nav className="hidden items-center gap-1 rounded-full bg-cream-200/70 p-1 lg:flex">
           {navItems.map(({ id, label, icon: Icon }) => {
             const active = view === id || (id === 'discover' && view === 'menu');
             return (
@@ -59,6 +59,31 @@ export default function Navbar({ view, setView, cartCount, user }) {
         </nav>
 
         <div className="flex items-center gap-2">
+          {/* Repeat Foods immediately before Cart */}
+          <button
+            onClick={() => setView('repeat')}
+            className={`relative inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold transition ${
+              view === 'repeat'
+                ? 'bg-forest-800 text-limeaccent-300 shadow-sm'
+                : 'border border-forest-900/15 bg-white/80 text-forest-900 hover:bg-white'
+            }`}
+            title="Repeat Foods"
+          >
+            <Repeat2 className="h-4 w-4" />
+            <span className="hidden sm:inline">Repeat Foods</span>
+            {repeatCount > 0 && (
+              <span
+                className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] font-bold ${
+                  view === 'repeat'
+                    ? 'bg-limeaccent-400 text-forest-950'
+                    : 'bg-forest-800/10 text-forest-900'
+                }`}
+              >
+                {repeatCount}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={() => setView('cart')}
             className={`relative inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold transition ${
@@ -78,13 +103,32 @@ export default function Navbar({ view, setView, cartCount, user }) {
 
           <button
             onClick={() => setView('profile')}
-            className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-2 rounded-full pl-1.5 pr-3 py-1.5 text-xs font-semibold transition ${
               view === 'profile'
                 ? 'bg-forest-800 text-cream-50'
                 : 'border border-forest-900/15 bg-white/80 text-forest-900 hover:bg-white'
             }`}
           >
-            <User className="h-4 w-4" />
+            {user?.profile_photo_url ? (
+              <img
+                src={user.profile_photo_url}
+                alt={user.name || 'Profile'}
+                className="h-6 w-6 rounded-full object-cover border border-forest-900/15"
+              />
+            ) : (
+              <span
+                className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${
+                  view === 'profile' ? 'bg-limeaccent-400 text-forest-950' : 'bg-forest-800 text-limeaccent-300'
+                }`}
+              >
+                {(user?.name || 'U')
+                  .split(' ')
+                  .map((p) => p[0])
+                  .join('')
+                  .slice(0, 2)
+                  .toUpperCase()}
+              </span>
+            )}
             <span className="hidden sm:inline max-w-[90px] truncate">
               {user?.name?.split(' ')[0] || 'Profile'}
             </span>
@@ -92,8 +136,8 @@ export default function Navbar({ view, setView, cartCount, user }) {
         </div>
       </div>
 
-      {/* Mobile navigation strip */}
-      <div className="flex gap-1.5 overflow-x-auto px-4 pb-2.5 md:hidden">
+      {/* Mobile / tablet navigation strip */}
+      <div className="flex gap-1.5 overflow-x-auto px-4 pb-2.5 lg:hidden">
         {navItems.map(({ id, label, icon: Icon }) => {
           const active = view === id;
           return (
@@ -109,6 +153,15 @@ export default function Navbar({ view, setView, cartCount, user }) {
             </button>
           );
         })}
+        <button
+          onClick={() => setView('repeat')}
+          className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold ${
+            view === 'repeat' ? 'bg-forest-800 text-limeaccent-300' : 'bg-white/75 text-forest-900'
+          }`}
+        >
+          <Repeat2 className="h-3.5 w-3.5" />
+          Repeat Foods
+        </button>
       </div>
     </header>
   );

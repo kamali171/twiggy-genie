@@ -13,8 +13,9 @@ import {
   User,
   XCircle,
 } from 'lucide-react';
-import { orderApi } from '../api/client';
+import { API_BASE_URL, orderApi } from '../api/client';
 import GoogleMapEmbed from '../components/GoogleMapEmbed';
+import DishImage from '../components/DishImage';
 
 const STAGES = [
   { key: 'PLACED', label: 'Ordered', icon: Receipt },
@@ -73,7 +74,7 @@ export default function OrderTrackingView({ user }) {
     try {
       const token = localStorage.getItem('twiggy_user_token');
       const headers = token ? { 'X-User-Token': token } : {};
-      const resp = await fetch(`/api/orders/${orderId}/events?auto_advance=true&interval_seconds=1.2`, { headers });
+      const resp = await fetch(`${API_BASE_URL}/orders/${orderId}/events?auto_advance=true&interval_seconds=1.2`, { headers });
       if (!resp.ok || !resp.body) return;
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -243,11 +244,20 @@ export default function OrderTrackingView({ user }) {
                 )}
 
                 {/* Items */}
-                <div className="rounded-2xl bg-cream-100 p-3.5 text-xs space-y-1">
+                <div className="rounded-2xl bg-cream-100 p-3.5 text-xs space-y-2.5">
                   {o.items.map((it) => (
-                    <div key={it.dish_id} className="flex justify-between">
-                      <span>{it.quantity}× {it.dish_name}</span>
-                      <span className="font-semibold">₹{it.line_total.toFixed(2)}</span>
+                    <div key={it.dish_id} className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <DishImage
+                          src={it.image_url}
+                          alt={it.dish_name}
+                          className="h-11 w-11 shrink-0 rounded-xl border border-forest-900/10"
+                        />
+                        <span className="truncate font-medium text-forest-950">
+                          {it.quantity}× {it.dish_name}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-semibold">₹{it.line_total.toFixed(2)}</span>
                     </div>
                   ))}
                 </div>

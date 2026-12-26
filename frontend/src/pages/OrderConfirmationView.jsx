@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, MapPin, ShieldCheck } from 'lucide-react';
+import DishImage from '../components/DishImage';
+import { AllergenStatusBadge, CrossContactBadge } from '../components/AllergenBadge';
 
 export default function OrderConfirmationView({ preview, onConfirm, onBack, submitting }) {
   const [address, setAddress] = useState(preview?.delivery_address || '');
@@ -15,9 +17,11 @@ export default function OrderConfirmationView({ preview, onConfirm, onBack, subm
     );
   }
 
+  const hasBlockedAllergen = Boolean(preview.items?.some((it) => it.safety_blocked || it.safety_status === 'conflict'));
   const canConfirm =
     explicitAgree &&
     preview.restaurant_is_open &&
+    !hasBlockedAllergen &&
     (!preview.high_value_confirmation_required || highValueAck);
 
   return (
@@ -63,9 +67,34 @@ export default function OrderConfirmationView({ preview, onConfirm, onBack, subm
         {/* Items */}
         <div className="rounded-2xl bg-cream-100 p-4 space-y-2 text-sm">
           {preview.items.map((item) => (
-            <div key={item.dish_id} className="flex justify-between">
-              <span>{item.quantity}× {item.dish_name}</span>
-              <span className="font-semibold">₹{item.line_total.toFixed(2)}</span>
+            <div key={item.dish_id} className="space-y-1">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <DishImage
+                    src={item.image_url}
+                    alt={item.dish_name}
+                    className="h-12 w-12 shrink-0 rounded-xl border border-forest-900/10"
+                  />
+                  <div className="min-w-0">
+                    <span className="block truncate font-medium text-forest-950">
+                      {item.quantity}× {item.dish_name}
+                    </span>
+                    <AllergenStatusBadge
+                      status={item.safety_status}
+                      label={item.safety_label}
+                      allergens={item.allergens}
+                      className="mt-1"
+                    />
+                  </div>
+                </div>
+                <span className="shrink-0 font-semibold">₹{item.line_total.toFixed(2)}</span>
+              </div>
+              <CrossContactBadge status={item.cross_contact_status} info={item.cross_contact_info} />
+              {item.safety_warning && (
+                <p className={`text-[11px] pl-15 ${item.safety_status === 'conflict' ? 'text-rose-800 font-semibold' : 'text-amber-800'}`}>
+                  {item.safety_warning}
+                </p>
+              )}
             </div>
           ))}
           <div className="border-t border-forest-900/10 pt-2 space-y-1 text-xs text-forest-800/80">
@@ -84,6 +113,12 @@ export default function OrderConfirmationView({ preview, onConfirm, onBack, subm
           <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 flex gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>This total (₹{preview.total_amount.toFixed(2)}) exceeds your saved profile budget of ₹{preview.user_budget.toFixed(0)}.</span>
+          </div>
+        )}
+
+        {preview.allergen_notice && (
+          <div className="rounded-2xl bg-cream-200/70 p-3 text-xs text-forest-800">
+            {preview.allergen_notice}
           </div>
         )}
 

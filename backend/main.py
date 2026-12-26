@@ -9,17 +9,23 @@ Serves:
 
 from __future__ import annotations
 
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# Ensure the project root is importable when running `uvicorn main:app` from inside `backend/`.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.config import APP_NAME, APP_VERSION, BASE_DIR, CORS_ORIGINS
+from backend.config import APP_NAME, APP_VERSION, BASE_DIR, CORS_ORIGINS, CORS_ORIGIN_REGEX
 from backend.database import init_db, session_scope
-from backend.routes import agent, auth, cart, dishes, eval as eval_route, orders, restaurants, system
+from backend.routes import account, agent, auth, cart, dishes, eval as eval_route, orders, repeat_foods, restaurants, system
 from backend.services.dataset_loader import import_dataset_to_db
 from mcp_server.server import get_authenticated_mcp_asgi_app, mounted_mcp
 
@@ -53,6 +59,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -61,8 +68,10 @@ app.add_middleware(
 app.include_router(system.router)
 app.include_router(eval_route.router)
 app.include_router(auth.router)
+app.include_router(account.router)
 app.include_router(restaurants.router)
 app.include_router(dishes.router)
+app.include_router(repeat_foods.router)
 app.include_router(cart.router)
 app.include_router(orders.router)
 app.include_router(agent.router)

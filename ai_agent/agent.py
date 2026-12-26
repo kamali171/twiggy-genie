@@ -1,9 +1,12 @@
-"""High-level conversational agent facade with SQLite multi-turn memory & real SSE streaming."""
+"""High-level conversational agent facade with rich SQLite multi-turn memory & SSE streaming."""
 
 from __future__ import annotations
 
 import json
+import re
+import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Generator
 
 from sqlalchemy import delete, select
@@ -16,17 +19,37 @@ from ai_agent.graph import (
     _node_understand_intent,
     build_agent_graph,
 )
-from backend.models import ConversationTurn, User
+from backend.models import Conversation, ConversationTurn, MessageFeedback, User
 from backend.services.auth_service import user_to_profile_dict
 
 
+def _generate_conversation_title(first_message: str) -> str:
+    """Create a concise, meaningful conversation title from the first user message."""
+    clean = " ".join((first_message or "").strip().split())
+    clean = re.sub(r"[?!.]+$", "", clean).strip()
+    if not clean:
+        return "Food Chat"
+    # Strip common conversational lead-ins for crisper titles
+    clean = re.sub(
+        r"^(hi|hello|hey|please|can you|could you|i want|i need|suggest me|suggest|give me|find me|find|show me|tell me)\s+",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not clean:
+        clean = " ".join((first_message or "").strip().split())
+    if len(clean) > 58:
+        clean = clean[:55].rstrip(" ,;:-") + "…"
+    return clean[0].upper() + clean[1:]
+
+
 class TwiggyGenieAgent:
-    """Runs the LangGraph conversational workflow with persisted per-user multi-turn memory."""
+    """Runs the LangGraph conversational workflow with persisted per-user multi-turn context."""
 
     def __init__(self) -> None:
         self._graph = build_agent_graph()
 
-    def _load_context(self, db: Session, session_id: str, user_id: str, limit: int = 16) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _load_context(self, db: Session, session_id: str, user_id: str, limit: int = 20) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         rows = db.scalars(
             select(ConversationTurn)
             .where(ConversationTurn.session_id == session_id, ConversationTurn.user_id == user_id)
@@ -42,6 +65,24 @@ class TwiggyGenieAgent:
             "last_dish_id": None,
             "last_language": None,
             "pending_confirmation_id": None,
+            "active_intent": None,
+            "active_topic": None,
+            "active_order_status": None,
+            "active_restaurant_id": None,
+            "active_restaurant_name": None,
+            "active_diet": None,
+            "active_cuisine": None,
+            "active_dish_query": None,
+            "active_exclude_allergens": None,
+            "selected_dish_id": None,
+            "occasion": None,
+            "meal_type": None,
+            "budget": None,
+            "guest_count": None,
+            "portion_preference": None,
+            "min_spice": None,
+            "max_spice": None,
+            "location": None,
         }
         shown: list[str] = []
         for r in ordered:
@@ -67,12 +108,26 @@ class TwiggyGenieAgent:
                 memory["pending_confirmation_id"] = meta["pending_confirmation_id"]
             if meta.get("order_placed"):
                 memory["pending_confirmation_id"] = None
-        memory["shown_dish_ids"] = shown[-30:]
+            ctx = meta.get("active_context") or {}
+            for k in (
+                "active_intent", "active_topic", "active_order_status", "active_restaurant_id", "active_restaurant_name", "active_diet",
+                "active_cuisine", "active_dish_query", "active_exclude_allergens", "selected_dish_id",
+                "occasion", "meal_type", "budget", "guest_count",
+                "portion_preference", "min_spice", "max_spice", "location",
+            ):
+                if ctx.get(k) is not None:
+                    memory[k] = ctx[k]
+        memory["shown_dish_ids"] = shown[-40:]
         return history, memory
 
-    def _persist_turn(self, db: Session, sid: str, user_id: str, message: str, result: dict[str, Any]) -> None:
+    def _persist_turn(self, db: Session, sid: str, user_id: str, message: str, result: dict[str, Any]) -> str:
         compact_recs = [
-            {"id": d["id"], "name": d["name"], "restaurant_name": d.get("restaurant_name"), "price": d.get("price")}
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "restaurant_name": d.get("restaurant_name"),
+                "price": d.get("price"),
+            }
             for d in (result.get("recommendations") or [])[:6]
         ]
         last_dish_id = None
@@ -84,6 +139,26 @@ class TwiggyGenieAgent:
 
         preview = result.get("order_preview")
         pending_cid = preview.get("confirmation_id") if preview else None
+        assistant_msg_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+
+        conv = db.get(Conversation, sid)
+        if conv is None:
+            conv = Conversation(
+                id=sid,
+                user_id=user_id,
+                title=_generate_conversation_title(message),
+                created_at=now,
+                updated_at=now,
+                last_message_at=now,
+            )
+            db.add(conv)
+        else:
+            if conv.user_id == user_id:
+                if not conv.title or conv.title == "New Chat":
+                    conv.title = _generate_conversation_title(message)
+                conv.updated_at = now
+                conv.last_message_at = now
 
         db.add(
             ConversationTurn(
@@ -92,12 +167,13 @@ class TwiggyGenieAgent:
                 user_id=user_id,
                 role="user",
                 content=message,
-                metadata_json="{}",
+                metadata_json=json.dumps({"detected_language": result.get("detected_language")}),
+                created_at=now,
             )
         )
         db.add(
             ConversationTurn(
-                id=str(uuid.uuid4()),
+                id=assistant_msg_id,
                 session_id=sid,
                 user_id=user_id,
                 role="assistant",
@@ -108,19 +184,29 @@ class TwiggyGenieAgent:
                         "detected_language": result.get("detected_language"),
                         "safety_flags": result.get("safety_flags", []),
                         "tool_calls": result.get("tool_calls", []),
-                        "recommendations": compact_recs,
+                        "recommendations": result.get("recommendations") or [],
+                        "restaurants": result.get("restaurants") or [],
+                        "compact_recommendations": compact_recs,
                         "last_dish_id": last_dish_id,
                         "pending_confirmation_id": pending_cid,
                         "order_placed": bool(result.get("order")),
-                    }
+                        "active_context": result.get("active_context") or {},
+                        "trace": result.get("trace") or {},
+                        "navigate_to": result.get("navigate_to"),
+                        "navigate_section": result.get("navigate_section"),
+                    },
+                    default=str,
                 ),
+                created_at=now,
             )
         )
         db.commit()
+        return assistant_msg_id
 
-    def _format_response(self, sid: str, result: dict[str, Any]) -> dict[str, Any]:
+    def _format_response(self, sid: str, result: dict[str, Any], message_id: str | None = None) -> dict[str, Any]:
         return {
             "session_id": sid,
+            "message_id": message_id,
             "reply": result.get("reply", ""),
             "intent": result.get("intent", "unknown"),
             "detected_language": result.get("detected_language", "en-IN"),
@@ -131,10 +217,14 @@ class TwiggyGenieAgent:
             "cart": result.get("cart"),
             "order_preview": result.get("order_preview"),
             "order": result.get("order"),
+            "weather": result.get("weather"),
             "safety_flags": result.get("safety_flags", []),
             "requires_confirmation": bool(result.get("requires_confirmation")),
             "requires_clarification": bool(result.get("requires_clarification")),
             "llm_mode": result.get("llm_mode", "deterministic_fallback"),
+            "trace": result.get("trace"),
+            "navigate_to": result.get("navigate_to"),
+            "navigate_section": result.get("navigate_section"),
         }
 
     def chat(
@@ -143,11 +233,12 @@ class TwiggyGenieAgent:
         user: User,
         message: str,
         session_id: str | None = None,
-        language: str = "en-IN",
+        language: str = "auto",
         confirm_order: bool = False,
         high_value_confirmed: bool = False,
         confirmation_token: str | None = None,
         override_profile: dict[str, Any] | None = None,
+        force_provider: str | None = None,
     ) -> dict[str, Any]:
         sid = session_id or f"sess_{uuid.uuid4().hex[:12]}"
         profile = user_to_profile_dict(user)
@@ -159,17 +250,19 @@ class TwiggyGenieAgent:
             "session_id": sid,
             "user_id": user.id,
             "user_message": message,
-            "language": language or "en-IN",
+            "language": language or "auto",
             "user_profile": profile,
             "history": history,
             "memory": memory,
             "confirm_order": confirm_order,
             "high_value_confirmed": high_value_confirmed,
             "confirmation_token": confirmation_token,
+            "force_provider": force_provider,
+            "started_at": time.perf_counter(),
         }
         result = self._graph.invoke(initial_state)
-        self._persist_turn(db, sid, user.id, message, result)
-        return self._format_response(sid, result)
+        msg_id = self._persist_turn(db, sid, user.id, message, result)
+        return self._format_response(sid, result, message_id=msg_id)
 
     def stream_chat(
         self,
@@ -177,13 +270,13 @@ class TwiggyGenieAgent:
         user: User,
         message: str,
         session_id: str | None = None,
-        language: str = "en-IN",
+        language: str = "auto",
         confirm_order: bool = False,
         high_value_confirmed: bool = False,
         confirmation_token: str | None = None,
         override_profile: dict[str, Any] | None = None,
+        force_provider: str | None = None,
     ) -> Generator[dict[str, Any], None, None]:
-        """Yield genuine real-time SSE trace events as each LangGraph node and MCP tool executes."""
         sid = session_id or f"sess_{uuid.uuid4().hex[:12]}"
         profile = user_to_profile_dict(user)
         if override_profile:
@@ -194,13 +287,15 @@ class TwiggyGenieAgent:
             "session_id": sid,
             "user_id": user.id,
             "user_message": message,
-            "language": language or "en-IN",
+            "language": language or "auto",
             "user_profile": profile,
             "history": history,
             "memory": memory,
             "confirm_order": confirm_order,
             "high_value_confirmed": high_value_confirmed,
             "confirmation_token": confirmation_token,
+            "force_provider": force_provider,
+            "started_at": time.perf_counter(),
         }
 
         u1 = _node_understand_intent(state)
@@ -220,10 +315,9 @@ class TwiggyGenieAgent:
         u4 = _node_respond(state)
         state.update(u4)
 
-        self._persist_turn(db, sid, user.id, message, state)
-        payload = self._format_response(sid, state)
+        msg_id = self._persist_turn(db, sid, user.id, message, state)
+        payload = self._format_response(sid, state, message_id=msg_id)
 
-        # Stream reply in clean word chunks for smooth real-time UX
         words = payload["reply"].split(" ")
         chunk_size = 5
         for i in range(0, len(words), chunk_size):
@@ -234,9 +328,21 @@ class TwiggyGenieAgent:
 
     def clear_session(self, db: Session, user_id: str, session_id: str) -> None:
         db.execute(
+            delete(MessageFeedback).where(
+                MessageFeedback.session_id == session_id,
+                MessageFeedback.user_id == user_id,
+            )
+        )
+        db.execute(
             delete(ConversationTurn).where(
                 ConversationTurn.session_id == session_id,
                 ConversationTurn.user_id == user_id,
+            )
+        )
+        db.execute(
+            delete(Conversation).where(
+                Conversation.id == session_id,
+                Conversation.user_id == user_id,
             )
         )
         db.commit()

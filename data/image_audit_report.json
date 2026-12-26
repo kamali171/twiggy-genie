@@ -1,0 +1,489 @@
+{
+  "restaurants": {
+    "total_checked": 120,
+    "mapped_with_dedicated_cuisine_cover": 120,
+    "missing_images": 0,
+    "broken_urls": 0,
+    "previous_reused_dish_photos": 45,
+    "previous_dish_photo_cover_issue": "data/dish_images.json previously assigned 45 individual dish photos as covers across 120 restaurants, causing visually misleading covers for 36 restaurants whose synthetic names conflict with their dataset cuisine & menu.",
+    "name_vs_cuisine_conflicts": [
+      {
+        "id": "R001",
+        "name": "Chaat Hub 1",
+        "dataset_cuisine": "South Indian",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/chettinad-chicken.jpg",
+        "sample_menu_items": [
+          "Mysore Masala Dosa",
+          "Chettinad Chicken",
+          "Rava Upma",
+          "Idli Sambar"
+        ]
+      },
+      {
+        "id": "R006",
+        "name": "Sweet House 6",
+        "dataset_cuisine": "Healthy",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/grilled-chicken-bowl.jpg",
+        "sample_menu_items": [
+          "Sprouts Chaat",
+          "Paneer Tikka Salad",
+          "Millet Khichdi",
+          "Millet Khichdi (Special)"
+        ]
+      },
+      {
+        "id": "R007",
+        "name": "Dosa Junction 7",
+        "dataset_cuisine": "Desserts",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/peanut-chikki.jpg",
+        "sample_menu_items": [
+          "Rasmalai",
+          "Fruit Custard",
+          "Peanut Chikki (Regular)",
+          "Gulab Jamun (Regular)"
+        ]
+      },
+      {
+        "id": "R008",
+        "name": "Dosa Cafe 8",
+        "dataset_cuisine": "Street Food",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/pav-bhaji.jpg",
+        "sample_menu_items": [
+          "Bhel Puri",
+          "Chicken Kathi Roll",
+          "Dabeli",
+          "Vada Pav"
+        ]
+      },
+      {
+        "id": "R021",
+        "name": "Dosa Cafe 21",
+        "dataset_cuisine": "Street Food",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/pav-bhaji.jpg",
+        "sample_menu_items": [
+          "Bhel Puri",
+          "Dabeli",
+          "Chicken Kathi Roll",
+          "Pav Bhaji"
+        ]
+      },
+      {
+        "id": "R023",
+        "name": "Chaat Point 23",
+        "dataset_cuisine": "Desserts",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/chocolate-brownie.jpg",
+        "sample_menu_items": [
+          "Peanut Chikki",
+          "Rasmalai",
+          "Chocolate Brownie (Large)",
+          "Gulab Jamun (Regular)"
+        ]
+      },
+      {
+        "id": "R025",
+        "name": "Dosa Co 25",
+        "dataset_cuisine": "North Indian",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/dal-makhani.jpg",
+        "sample_menu_items": [
+          "Kadai Paneer",
+          "Paneer Butter Masala",
+          "Aloo Paratha",
+          "Dal Makhani"
+        ]
+      },
+      {
+        "id": "R027",
+        "name": "Sweet House 27",
+        "dataset_cuisine": "Chinese",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/egg-fried-rice.jpg",
+        "sample_menu_items": [
+          "Veg Manchurian",
+          "Veg Hakka Noodles",
+          "Schezwan Fried Rice",
+          "Egg Fried Rice"
+        ]
+      },
+      {
+        "id": "R031",
+        "name": "Biryani Express 31",
+        "dataset_cuisine": "Desserts",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/chocolate-brownie.jpg",
+        "sample_menu_items": [
+          "Gulab Jamun",
+          "Chocolate Brownie",
+          "Fruit Custard",
+          "Peanut Chikki"
+        ]
+      },
+      {
+        "id": "R032",
+        "name": "Dosa Point 32",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/fish-fry.jpg",
+        "sample_menu_items": [
+          "Veg Thali (Coastal)",
+          "Fish Fry",
+          "Crab Masala",
+          "Prawn Curry (Special)"
+        ]
+      },
+      {
+        "id": "R034",
+        "name": "Chaat Darbar 34",
+        "dataset_cuisine": "South Indian",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/masala-dosa.jpg",
+        "sample_menu_items": [
+          "Lemon Rice",
+          "Mysore Masala Dosa",
+          "Rava Upma",
+          "Idli Sambar"
+        ]
+      },
+      {
+        "id": "R035",
+        "name": "Dosa Point 35",
+        "dataset_cuisine": "Chinese",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/chilli-paneer.jpg",
+        "sample_menu_items": [
+          "Veg Hakka Noodles",
+          "Schezwan Fried Rice",
+          "Egg Fried Rice",
+          "Veg Manchurian (Special)"
+        ]
+      },
+      {
+        "id": "R036",
+        "name": "Sweet Kitchen 36",
+        "dataset_cuisine": "Biryani",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/mutton-biryani.jpg",
+        "sample_menu_items": [
+          "Veg Dum Biryani",
+          "Egg Biryani",
+          "Paneer Biryani",
+          "Paneer Biryani (Large)"
+        ]
+      },
+      {
+        "id": "R038",
+        "name": "Dosa Point 38",
+        "dataset_cuisine": "Healthy",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/grilled-chicken-bowl.jpg",
+        "sample_menu_items": [
+          "Paneer Tikka Salad",
+          "Grilled Chicken Bowl",
+          "Quinoa Salad",
+          "Sprouts Chaat (Combo)"
+        ]
+      },
+      {
+        "id": "R040",
+        "name": "Sweet Express 40",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/crab-masala.jpg",
+        "sample_menu_items": [
+          "Fish Fry",
+          "Prawn Curry",
+          "Crab Masala (Combo)",
+          "Veg Thali (Coastal) (Regular)"
+        ]
+      },
+      {
+        "id": "R041",
+        "name": "Dosa House 41",
+        "dataset_cuisine": "North Indian",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/jeera-rice.jpg",
+        "sample_menu_items": [
+          "Jeera Rice",
+          "Rogan Josh",
+          "Kadai Paneer",
+          "Paneer Butter Masala"
+        ]
+      },
+      {
+        "id": "R042",
+        "name": "Biryani Co 42",
+        "dataset_cuisine": "South Indian",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/rava-upma.jpg",
+        "sample_menu_items": [
+          "Idli Sambar",
+          "Rava Upma",
+          "Medu Vada",
+          "Chettinad Chicken"
+        ]
+      },
+      {
+        "id": "R044",
+        "name": "Chaat Corner 44",
+        "dataset_cuisine": "Biryani",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/paneer-biryani.jpg",
+        "sample_menu_items": [
+          "Veg Dum Biryani",
+          "Paneer Biryani",
+          "Hyderabadi Chicken Biryani",
+          "Mutton Biryani"
+        ]
+      },
+      {
+        "id": "R048",
+        "name": "Chaat House 48",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/fish-fry.jpg",
+        "sample_menu_items": [
+          "Fish Fry",
+          "Crab Masala",
+          "Prawn Curry",
+          "Fish Fry (Special)"
+        ]
+      },
+      {
+        "id": "R049",
+        "name": "Chaat House 49",
+        "dataset_cuisine": "North Indian",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/butter-chicken.jpg",
+        "sample_menu_items": [
+          "Jeera Rice",
+          "Butter Chicken",
+          "Chole Bhature",
+          "Kadai Paneer"
+        ]
+      },
+      {
+        "id": "R051",
+        "name": "Dosa Junction 51",
+        "dataset_cuisine": "Chinese",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/chilli-paneer.jpg",
+        "sample_menu_items": [
+          "Veg Hakka Noodles",
+          "Egg Fried Rice",
+          "Schezwan Fried Rice",
+          "Chilli Paneer"
+        ]
+      },
+      {
+        "id": "R053",
+        "name": "Dosa Cafe 53",
+        "dataset_cuisine": "Street Food",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/dabeli.jpg",
+        "sample_menu_items": [
+          "Chicken Kathi Roll",
+          "Bhel Puri",
+          "Pav Bhaji",
+          "Vada Pav"
+        ]
+      },
+      {
+        "id": "R070",
+        "name": "Biryani Hub 70",
+        "dataset_cuisine": "Healthy",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/grilled-chicken-bowl.jpg",
+        "sample_menu_items": [
+          "Paneer Tikka Salad",
+          "Grilled Chicken Bowl",
+          "Quinoa Salad",
+          "Sprouts Chaat (Special)"
+        ]
+      },
+      {
+        "id": "R072",
+        "name": "Biryani Cafe 72",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/crab-masala.jpg",
+        "sample_menu_items": [
+          "Crab Masala",
+          "Veg Thali (Coastal)",
+          "Fish Fry (Regular)",
+          "Prawn Curry (Large)"
+        ]
+      },
+      {
+        "id": "R080",
+        "name": "Sweet Point 80",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/prawn-curry.jpg",
+        "sample_menu_items": [
+          "Veg Thali (Coastal)",
+          "Prawn Curry",
+          "Fish Fry",
+          "Crab Masala (Combo)"
+        ]
+      },
+      {
+        "id": "R081",
+        "name": "Sweet Kitchen 81",
+        "dataset_cuisine": "North Indian",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/butter-chicken.jpg",
+        "sample_menu_items": [
+          "Chole Bhature",
+          "Butter Chicken",
+          "Dal Makhani",
+          "Kadai Paneer"
+        ]
+      },
+      {
+        "id": "R085",
+        "name": "Sweet Corner 85",
+        "dataset_cuisine": "South Indian",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/idli-sambar.jpg",
+        "sample_menu_items": [
+          "Masala Dosa",
+          "Idli Sambar",
+          "Lemon Rice",
+          "Medu Vada"
+        ]
+      },
+      {
+        "id": "R087",
+        "name": "Dosa Co 87",
+        "dataset_cuisine": "Desserts",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/gulab-jamun.jpg",
+        "sample_menu_items": [
+          "Rasmalai",
+          "Chocolate Brownie",
+          "Gulab Jamun",
+          "Peanut Chikki"
+        ]
+      },
+      {
+        "id": "R091",
+        "name": "Sweet Junction 91",
+        "dataset_cuisine": "Chinese",
+        "conflict_reason": "name mentions Sweet",
+        "old_dish_photo_cover": "/images/dishes/egg-fried-rice.jpg",
+        "sample_menu_items": [
+          "Kung Pao Chicken",
+          "Chilli Paneer",
+          "Schezwan Fried Rice",
+          "Veg Manchurian (Regular)"
+        ]
+      },
+      {
+        "id": "R092",
+        "name": "Chaat Darbar 92",
+        "dataset_cuisine": "Chinese",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/schezwan-fried-rice.jpg",
+        "sample_menu_items": [
+          "Egg Fried Rice",
+          "Veg Hakka Noodles",
+          "Chilli Paneer",
+          "Veg Manchurian"
+        ]
+      },
+      {
+        "id": "R093",
+        "name": "Biryani Express 93",
+        "dataset_cuisine": "Street Food",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/chicken-kathi-roll.jpg",
+        "sample_menu_items": [
+          "Pav Bhaji",
+          "Chicken Kathi Roll",
+          "Vada Pav",
+          "Dabeli"
+        ]
+      },
+      {
+        "id": "R096",
+        "name": "Biryani Hub 96",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/crab-masala.jpg",
+        "sample_menu_items": [
+          "Crab Masala",
+          "Veg Thali (Coastal)",
+          "Prawn Curry (Regular)",
+          "Veg Thali (Coastal) (Combo)"
+        ]
+      },
+      {
+        "id": "R097",
+        "name": "Dosa Junction 97",
+        "dataset_cuisine": "North Indian",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/chole-bhature.jpg",
+        "sample_menu_items": [
+          "Chole Bhature",
+          "Aloo Paratha",
+          "Paneer Butter Masala",
+          "Kadai Paneer"
+        ]
+      },
+      {
+        "id": "R101",
+        "name": "Dosa Darbar 101",
+        "dataset_cuisine": "Street Food",
+        "conflict_reason": "name mentions Dosa",
+        "old_dish_photo_cover": "/images/dishes/chicken-kathi-roll.jpg",
+        "sample_menu_items": [
+          "Vada Pav",
+          "Bhel Puri",
+          "Dabeli",
+          "Chicken Kathi Roll"
+        ]
+      },
+      {
+        "id": "R104",
+        "name": "Chaat Express 104",
+        "dataset_cuisine": "Seafood",
+        "conflict_reason": "name mentions Chaat",
+        "old_dish_photo_cover": "/images/dishes/crab-masala.jpg",
+        "sample_menu_items": [
+          "Crab Masala",
+          "Prawn Curry",
+          "Veg Thali (Coastal)",
+          "Prawn Curry (Regular)"
+        ]
+      },
+      {
+        "id": "R118",
+        "name": "Biryani Corner 118",
+        "dataset_cuisine": "Healthy",
+        "conflict_reason": "name mentions Biryani",
+        "old_dish_photo_cover": "/images/dishes/paneer-tikka-salad.jpg",
+        "sample_menu_items": [
+          "Sprouts Chaat",
+          "Paneer Tikka Salad",
+          "Millet Khichdi",
+          "Grilled Chicken Bowl (Regular)"
+        ]
+      }
+    ]
+  },
+  "dishes": {
+    "total_checked": 3000,
+    "valid_physical_jpg_files": 46,
+    "corrupt_jpg_files": [],
+    "correct_dish_images": 3000,
+    "incorrect_dish_images": [],
+    "missing_dish_images": [],
+    "broken_dish_urls": []
+  }
+}

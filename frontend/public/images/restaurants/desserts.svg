@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4a044e"/>
+      <stop offset="55%" stop-color="#881337"/>
+      <stop offset="100%" stop-color="#92400e"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.4" fill="#fbcfe8" opacity="0.13"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="360" fill="url(#bg)"/>
+  <rect width="800" height="360" fill="url(#dots)"/>
+  <circle cx="680" cy="60" r="180" fill="#fbcfe8" opacity="0.08"/>
+  <circle cx="110" cy="310" r="160" fill="#ffffff" opacity="0.06"/>
+  <path d="M592 175h56l-28 52-28-52Z" fill="#fbcfe8" opacity="0.24" stroke="#fbcfe8" stroke-width="4"/><circle cx="620" cy="158" r="24" fill="#fbcfe8" opacity="0.28" stroke="#fbcfe8" stroke-width="4"/>
+  <text x="56" y="166" fill="#fbcfe8" font-family="Plus Jakarta Sans, Segoe UI, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="4" opacity="0.9">TWIGGY GENIE KITCHEN</text>
+  <text x="56" y="218" fill="#FAF6EE" font-family="Georgia, serif" font-size="48" font-weight="700">DESSERTS</text>
+  <text x="56" y="256" fill="#FAF6EE" font-family="Plus Jakarta Sans, Segoe UI, Arial, sans-serif" font-size="17" opacity="0.78">Sweets • Bakery • Treats • Dessert Bar</text>
+</svg>

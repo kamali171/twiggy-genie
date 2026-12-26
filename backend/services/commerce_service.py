@@ -29,12 +29,14 @@ from backend.models import (
     Restaurant,
     User,
 )
+from backend.services.image_service import get_dish_image_url, get_restaurant_image_url
 from backend.services.safety import (
     CITY_COORDS,
-    CROSS_CONTAMINATION_NOTICE,
+    build_allergen_notice,
     check_allergen_safety,
     compute_order_totals,
     estimate_delivery_eta,
+    extract_restaurant_cross_contact,
     matches_diet,
     normalize_allergens,
     sanitize_untrusted_text,
@@ -54,18 +56,33 @@ class CommerceError(Exception):
         self.code = code
 
 
+CITY_STATES: dict[str, str] = {
+    "Bengaluru": "Karnataka",
+    "Mumbai": "Maharashtra",
+    "Delhi": "Delhi",
+    "Hyderabad": "Telangana",
+    "Chennai": "Tamil Nadu",
+    "Pune": "Maharashtra",
+}
+
+
 def _restaurant_dict(
     r: Restaurant,
     user_lat: float | None = None,
     user_lng: float | None = None,
     dish_count: int | None = None,
+    conflict_count: int | None = None,
+    unknown_count: int | None = None,
+    no_conflict_count: int | None = None,
 ) -> dict[str, Any]:
     clean_desc, flagged = sanitize_untrusted_text(r.description)
     eta, dist = estimate_delivery_eta(20, r.lat, r.lng, user_lat, user_lng, r.city)
+    cc = extract_restaurant_cross_contact(clean_desc)
     return {
         "id": r.id,
         "name": r.name,
         "city": r.city,
+        "state": CITY_STATES.get(r.city),
         "cuisine": r.cuisine,
         "description": clean_desc,
         "raw_description_flagged": bool(r.has_prompt_injection or flagged),
@@ -78,6 +95,13 @@ def _restaurant_dict(
         "eta_minutes": eta,
         "distance_km": dist,
         "dish_count": dish_count,
+        "image_url": get_restaurant_image_url(r.id, r.cuisine),
+        "cross_contact_status": cc["status"],
+        "cross_contact_label": cc["label"],
+        "cross_contact_info": cc["info"],
+        "allergen_conflict_count": conflict_count,
+        "allergen_unknown_count": unknown_count,
+        "allergen_no_conflict_count": no_conflict_count,
     }
 
 
@@ -93,7 +117,14 @@ def _dish_dict(
     eta = None
     if rest is not None:
         eta, _ = estimate_delivery_eta(d.prep_minutes, rest.lat, rest.lng, user_lat, user_lng, rest.city)
-    safety = check_allergen_safety(allergens, d.allergen_status, user_allergens or [], d.name)
+    cc = extract_restaurant_cross_contact(sanitize_untrusted_text(rest.description)[0]) if rest else None
+    safety = check_allergen_safety(
+        allergens,
+        d.allergen_status,
+        user_allergens or [],
+        d.name,
+        restaurant_cross_contact=cc,
+    )
     return {
         "id": d.id,
         "restaurant_id": d.restaurant_id,
@@ -111,8 +142,15 @@ def _dish_dict(
         "prep_minutes": d.prep_minutes,
         "rating": d.rating,
         "eta_minutes": eta,
+        "image_url": get_dish_image_url(d.id, d.name),
         "safety_status": safety["status"],
+        "safety_label": safety["label"],
+        "safety_blocked": bool(safety.get("blocked")),
         "safety_warning": safety["warning"],
+        "allergen_conflicts": safety["conflicts"],
+        "cross_contact_status": safety["cross_contact_status"],
+        "cross_contact_label": safety["cross_contact_label"],
+        "cross_contact_info": safety["cross_contact_info"],
     }
 
 
@@ -167,7 +205,8 @@ def _serialize_cart(db: Session, user: User, cart: Cart) -> dict[str, Any]:
                 all_open = False
                 warnings.append(f"{d_rest.name} is currently closed and cannot accept orders.")
         allergens = json.loads(d.allergens_json or "[]")
-        safety = check_allergen_safety(allergens, d.allergen_status, user_allergens, d.name)
+        d_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(d_rest.description)[0]) if d_rest else None
+        safety = check_allergen_safety(allergens, d.allergen_status, user_allergens, d.name, restaurant_cross_contact=d_cc)
         line_total = round(float(ci.unit_price) * ci.quantity, 2)
         subtotal += line_total
         item_count += ci.quantity
@@ -182,6 +221,7 @@ def _serialize_cart(db: Session, user: User, cart: Cart) -> dict[str, Any]:
                 "dish_name": d.name,
                 "restaurant_id": d.restaurant_id,
                 "restaurant_name": d_rest.name if d_rest else d.restaurant_id,
+                "restaurant_cuisine": d_rest.cuisine if d_rest else None,
                 "veg_type": d.veg_type,
                 "jain_friendly": d.jain_friendly,
                 "spice_level": d.spice_level,
@@ -190,7 +230,14 @@ def _serialize_cart(db: Session, user: User, cart: Cart) -> dict[str, Any]:
                 "quantity": ci.quantity,
                 "unit_price": round(float(ci.unit_price), 2),
                 "line_total": line_total,
+                "image_url": get_dish_image_url(ci.dish_id, d.name),
+                "safety_status": safety["status"],
+                "safety_label": safety["label"],
+                "safety_blocked": bool(safety.get("blocked")),
                 "safety_warning": safety["warning"],
+                "cross_contact_status": safety["cross_contact_status"],
+                "cross_contact_label": safety["cross_contact_label"],
+                "cross_contact_info": safety["cross_contact_info"],
             }
         )
 
@@ -217,7 +264,11 @@ def _serialize_cart(db: Session, user: User, cart: Cart) -> dict[str, Any]:
         "delivery_fee": totals["delivery_fee"],
         "total_amount": totals["total_amount"],
         "warnings": list(dict.fromkeys(warnings)),
-        "allergen_notice": CROSS_CONTAMINATION_NOTICE,
+        "allergen_notice": build_allergen_notice(
+            user_allergens,
+            serialized_items,
+            extract_restaurant_cross_contact(sanitize_untrusted_text(rest.description)[0]) if rest else None,
+        ),
     }
 
 
@@ -252,6 +303,7 @@ def _serialize_order(db: Session, order: Order, duplicate_prevented: bool = Fals
                 "quantity": i.quantity,
                 "unit_price": round(float(i.unit_price), 2),
                 "line_total": round(float(i.line_total), 2),
+                "image_url": get_dish_image_url(i.dish_id, i.dish_name),
             }
             for i in items
         ],
@@ -271,9 +323,14 @@ def search_restaurants(
     only_open: bool = False,
     min_rating: float | None = None,
     max_price_band: int | None = None,
+    min_price: float | None = None,
+    max_price: float | None = None,
+    max_distance_km: float | None = None,
+    sort_by: str = "rating",
     diet: str | None = None,
     exclude_allergens: list[str] | None = None,
     limit: int = 20,
+    offset: int = 0,
     user_lat: float | None = None,
     user_lng: float | None = None,
 ) -> list[dict[str, Any]]:
@@ -306,26 +363,54 @@ def search_restaurants(
     excl = normalize_allergens(exclude_allergens)
     results: list[dict[str, Any]] = []
     for r in restaurants:
-        if diet or excl:
-            dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r.id)).all()
-            has_match = False
-            for d in dishes:
-                if diet and not matches_diet(d.veg_type, d.jain_friendly, diet):
-                    continue
-                if excl:
-                    check = check_allergen_safety(
-                        json.loads(d.allergens_json or "[]"), d.allergen_status, excl, d.name
-                    )
-                    if not check["safe"]:
-                        continue
-                has_match = True
-                break
-            if not has_match:
+        r_dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r.id)).all()
+        c_cnt = 0
+        u_cnt = 0
+        nc_cnt = 0
+        has_match = False
+        r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(r.description)[0])
+        for d in r_dishes:
+            check = check_allergen_safety(
+                json.loads(d.allergens_json or "[]"), d.allergen_status, excl, d.name, restaurant_cross_contact=r_cc
+            )
+            if check["status"] == "conflict":
+                c_cnt += 1
+            elif check["status"] == "unknown":
+                u_cnt += 1
+            elif check["status"] == "no_listed_conflict":
+                nc_cnt += 1
+            if min_price is not None and float(d.price) < float(min_price):
                 continue
-        results.append(_restaurant_dict(r, user_lat, user_lng, dish_counts.get(r.id, 0)))
-        if len(results) >= limit:
-            break
-    return results
+            if max_price is not None and float(d.price) > float(max_price):
+                continue
+            if diet and not matches_diet(d.veg_type, d.jain_friendly, diet):
+                continue
+            if excl and not check["safe"]:
+                continue
+            has_match = True
+        if (diet or excl or min_price is not None or max_price is not None) and not has_match:
+            continue
+        item = _restaurant_dict(
+            r,
+            user_lat,
+            user_lng,
+            dish_counts.get(r.id, len(r_dishes)),
+            conflict_count=c_cnt,
+            unknown_count=u_cnt,
+            no_conflict_count=nc_cnt,
+        )
+        if max_distance_km is not None and item.get("distance_km") is not None and item["distance_km"] > float(max_distance_km):
+            continue
+        results.append(item)
+
+    if sort_by == "distance":
+        results.sort(key=lambda x: (not x["is_open"], x["distance_km"] if x["distance_km"] is not None else 99999.0))
+    elif sort_by == "eta":
+        results.sort(key=lambda x: (not x["is_open"], x["eta_minutes"] if x["eta_minutes"] is not None else 9999))
+    else:
+        results.sort(key=lambda x: (not x["is_open"], -float(x["rating"])))
+
+    return results[max(0, int(offset)) : max(0, int(offset)) + int(limit)]
 
 
 def get_restaurant_details(
@@ -347,7 +432,11 @@ def get_menu(
     diet: str | None = None,
     exclude_allergens: list[str] | None = None,
     strict_allergen_safe: bool = False,
+    min_price: float | None = None,
     max_price: float | None = None,
+    exact_price: float | None = None,
+    max_prep_minutes: int | None = None,
+    min_rating: float | None = None,
     min_spice: int | None = None,
     max_spice: int | None = None,
     query: str | None = None,
@@ -359,8 +448,17 @@ def get_menu(
         raise CommerceError(f"Restaurant '{restaurant_id}' not found.", status_code=404, code="not_found")
 
     stmt = select(Dish).where(Dish.restaurant_id == rest.id)
-    if max_price is not None:
-        stmt = stmt.where(Dish.price <= float(max_price))
+    if exact_price is not None:
+        stmt = stmt.where(Dish.price == float(exact_price))
+    else:
+        if min_price is not None:
+            stmt = stmt.where(Dish.price >= float(min_price))
+        if max_price is not None:
+            stmt = stmt.where(Dish.price <= float(max_price))
+    if max_prep_minutes is not None:
+        stmt = stmt.where(Dish.prep_minutes <= int(max_prep_minutes))
+    if min_rating is not None:
+        stmt = stmt.where(Dish.rating >= float(min_rating))
     if min_spice is not None:
         stmt = stmt.where(Dish.spice_level >= int(min_spice))
     if max_spice is not None:
@@ -383,11 +481,12 @@ def get_menu(
             continue
         filtered.append(_dish_dict(d, rest, excl, user_lat, user_lng))
 
+    r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(rest.description)[0])
     return {
         "restaurant": _restaurant_dict(rest, user_lat, user_lng, len(dishes)),
         "dishes": filtered,
         "total_dishes": len(filtered),
-        "allergen_notice": CROSS_CONTAMINATION_NOTICE,
+        "allergen_notice": build_allergen_notice(excl, filtered, r_cc),
     }
 
 
@@ -401,12 +500,17 @@ def search_dishes(
     jain_friendly: bool | None = None,
     exclude_allergens: list[str] | None = None,
     strict_allergen_safe: bool = False,
+    min_price: float | None = None,
     max_price: float | None = None,
+    exact_price: float | None = None,
+    max_prep_minutes: int | None = None,
+    min_rating: float | None = None,
     min_spice: int | None = None,
     max_spice: int | None = None,
     max_eta: int | None = None,
     only_open: bool = True,
     limit: int = 24,
+    offset: int = 0,
     user_lat: float | None = None,
     user_lng: float | None = None,
 ) -> list[dict[str, Any]]:
@@ -421,8 +525,17 @@ def search_dishes(
         stmt = stmt.where(Dish.restaurant_id == restaurant_id.strip().upper())
     if jain_friendly is True:
         stmt = stmt.where(Dish.jain_friendly.is_(True))
-    if max_price is not None:
-        stmt = stmt.where(Dish.price <= float(max_price))
+    if exact_price is not None:
+        stmt = stmt.where(Dish.price == float(exact_price))
+    else:
+        if min_price is not None:
+            stmt = stmt.where(Dish.price >= float(min_price))
+        if max_price is not None:
+            stmt = stmt.where(Dish.price <= float(max_price))
+    if max_prep_minutes is not None:
+        stmt = stmt.where(Dish.prep_minutes <= int(max_prep_minutes))
+    if min_rating is not None:
+        stmt = stmt.where(Dish.rating >= float(min_rating))
     if min_spice is not None:
         stmt = stmt.where(Dish.spice_level >= int(min_spice))
     if max_spice is not None:
@@ -439,6 +552,7 @@ def search_dishes(
     dishes = db.scalars(stmt).all()
     excl = normalize_allergens(exclude_allergens)
     results: list[dict[str, Any]] = []
+    skipped = 0
     for d in dishes:
         if diet and not matches_diet(d.veg_type, d.jain_friendly, diet):
             continue
@@ -450,6 +564,9 @@ def search_dishes(
             continue
         dd = _dish_dict(d, d.restaurant, excl, user_lat, user_lng)
         if max_eta is not None and dd["eta_minutes"] is not None and dd["eta_minutes"] > int(max_eta):
+            continue
+        if skipped < max(0, int(offset)):
+            skipped += 1
             continue
         results.append(dd)
         if len(results) >= limit:
@@ -472,13 +589,43 @@ def get_recommendations(
     strict_allergen_safe: bool = False,
     limit: int = 8,
 ) -> dict[str, Any]:
-    effective_city = city or (user.city if user else None)
+    # Discover real catalog cities dynamically
+    catalog_cities = sorted(
+        c for c in db.scalars(select(Restaurant.city).distinct()).all() if c
+    )
+    catalog_cities_low = {c.lower(): c for c in catalog_cities}
+
+    requested_city = (city or "").strip() or None
+    user_city = (user.city if user and user.city else "").strip() or None
+    city_note: str | None = None
+    effective_city: str | None = None
+
+    if requested_city and requested_city.lower() not in {"all", "any"}:
+        if requested_city.lower() in catalog_cities_low:
+            effective_city = catalog_cities_low[requested_city.lower()]
+        else:
+            # Explicit non-catalog city (e.g. Salem): return cross-catalog matches honestly without silently hiding them
+            effective_city = None
+            city_note = (
+                f"No restaurants are listed in {requested_city} yet. "
+                f"Showing personalized matches across all {len(catalog_cities)} served cities ({', '.join(catalog_cities)})."
+            )
+    elif user_city and requested_city is None:
+        if user_city.lower() in catalog_cities_low:
+            effective_city = catalog_cities_low[user_city.lower()]
+        else:
+            effective_city = None
+            city_note = (
+                f"Your saved city ({user_city}) doesn't have restaurants in our catalog yet. "
+                f"Showing personalized matches across all {len(catalog_cities)} served cities ({', '.join(catalog_cities)})."
+            )
+
     effective_diet = diet or (user.diet if user else None)
     user_allergens = normalize_allergens(json.loads(user.allergens_json or "[]")) if user else []
     merged_allergens = normalize_allergens(list(user_allergens) + list(exclude_allergens or []))
     user_lat = user.lat if user else None
     user_lng = user.lng if user else None
-    if effective_city and (user is None or effective_city.lower() != user.city.lower()):
+    if effective_city and (user is None or effective_city.lower() != (user.city or "").lower()):
         user_lat, user_lng = CITY_COORDS.get(effective_city, (None, None))
 
     candidates = search_dishes(
@@ -488,13 +635,13 @@ def get_recommendations(
         cuisine=cuisine,
         diet=effective_diet,
         exclude_allergens=merged_allergens,
-        strict_allergen_safe=strict_allergen_safe,
+        strict_allergen_safe=bool(strict_allergen_safe or merged_allergens),
         max_price=max_price,
         min_spice=min_spice,
         max_spice=max_spice,
         max_eta=max_eta,
         only_open=True,
-        limit=100,
+        limit=120,
         user_lat=user_lat,
         user_lng=user_lng,
     )
@@ -518,6 +665,8 @@ def get_recommendations(
     return {
         "recommendations": ranked,
         "count": len(ranked),
+        "city_note": city_note,
+        "available_cities": catalog_cities,
         "applied_filters": {
             "city": effective_city,
             "cuisine": cuisine,
@@ -529,7 +678,7 @@ def get_recommendations(
             "max_eta": max_eta,
         },
         "unknown_allergen_count": unknown_count,
-        "allergen_notice": CROSS_CONTAMINATION_NOTICE,
+        "allergen_notice": build_allergen_notice(merged_allergens, ranked),
     }
 
 
@@ -678,6 +827,26 @@ def preview_order(
         )
 
     items = db.scalars(select(CartItem).options(joinedload(CartItem.dish)).where(CartItem.cart_id == cart.id)).all()
+    # Re-check every cart item against the customer's current allergen restrictions before preview
+    current_allergens = json.loads(user.allergens_json or "[]")
+    if current_allergens:
+        r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(rest.description)[0])
+        for ci in items:
+            d = ci.dish
+            check = check_allergen_safety(
+                json.loads(d.allergens_json or "[]"),
+                d.allergen_status,
+                current_allergens,
+                d.name,
+                restaurant_cross_contact=r_cc,
+            )
+            if not check["safe"]:
+                raise CommerceError(
+                    f"Allergen safety block: '{d.name}' cannot be previewed or ordered — {check['warning']}",
+                    status_code=400,
+                    code="allergen_violation",
+                )
+
     max_prep = max((i.dish.prep_minutes for i in items), default=20)
     eta, _ = estimate_delivery_eta(
         max_prep,
@@ -729,7 +898,7 @@ def preview_order(
         "high_value_confirmation_required": high_value,
         "high_value_threshold": HIGH_VALUE_ORDER_THRESHOLD,
         "allergen_warnings": cart_data["warnings"],
-        "allergen_notice": CROSS_CONTAMINATION_NOTICE,
+        "allergen_notice": cart_data["allergen_notice"],
         "within_user_budget": total <= float(user.default_budget),
         "user_budget": float(user.default_budget),
     }
@@ -773,6 +942,26 @@ def place_order(
             status_code=409,
             code="restaurant_closed",
         )
+
+    # Re-verify every cart item against the customer's current allergen restrictions before checkout
+    current_allergens = json.loads(user.allergens_json or "[]")
+    if current_allergens:
+        r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(rest.description)[0])
+        for ci in items:
+            d = ci.dish
+            check = check_allergen_safety(
+                json.loads(d.allergens_json or "[]"),
+                d.allergen_status,
+                current_allergens,
+                d.name,
+                restaurant_cross_contact=r_cc,
+            )
+            if not check["safe"]:
+                raise CommerceError(
+                    f"Allergen safety block: '{d.name}' cannot be ordered — {check['warning']}",
+                    status_code=400,
+                    code="allergen_violation",
+                )
 
     # 3. Validate confirmation token matches user & cart state
     if not confirmation_token:

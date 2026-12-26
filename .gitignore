@@ -19,13 +19,17 @@ frontend/dist/
 frontend/.vite/
 npm-debug.log*
 
-# Database runtime files
+# Database runtime files and backups
 *.db
 *.sqlite
 *.sqlite3
 *.db-journal
 *.db-wal
 *.db-shm
+*.bak
+*.backup
+data/uploads/
+*.log
 
 # Secrets and certificates
 *.pem
@@ -33,8 +37,12 @@ npm-debug.log*
 secrets/
 credentials/
 
+# Neon local project link
+.neon
+
 # IDE and OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+.neon

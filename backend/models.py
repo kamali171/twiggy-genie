@@ -38,10 +38,18 @@ class User(Base):
     allergens_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     default_budget: Mapped[float] = mapped_column(Float, default=500.0, nullable=False)
     preferred_spice: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    profile_photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    diet_is_strict: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    pending_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pending_phone: Mapped[str | None] = mapped_column(String(24), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     cart: Mapped["Cart | None"] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
     orders: Mapped[list["Order"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    addresses: Mapped[list["UserAddress"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class Restaurant(Base):
@@ -79,6 +87,13 @@ class Dish(Base):
     price: Mapped[float] = mapped_column(Float, index=True, nullable=False)
     prep_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     rating: Mapped[float] = mapped_column(Float, default=4.0, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description_source: Mapped[str | None] = mapped_column(String(40), nullable=True)  # dataset_provided | restaurant_provided | ai_generated_metadata
+    description_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ingredients_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # source-backed only; NULL if absent
+    serving_size: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    portion_variant: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
     restaurant: Mapped["Restaurant"] = relationship(back_populates="dishes")
 
@@ -134,6 +149,9 @@ class Order(Base):
     subtotal: Mapped[float] = mapped_column(Float, nullable=False)
     tax_amount: Mapped[float] = mapped_column(Float, nullable=False)
     delivery_fee: Mapped[float] = mapped_column(Float, nullable=False)
+    discount_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    refund_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    payment_status: Mapped[str] = mapped_column(String(32), default="COMPLETED", nullable=False)
     total_amount: Mapped[float] = mapped_column(Float, nullable=False)
     delivery_address: Mapped[str] = mapped_column(String(255), nullable=False)
     eta_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
@@ -185,6 +203,21 @@ class OrderTracking(Base):
     order: Mapped["Order"] = relationship(back_populates="tracking_events")
 
 
+class Conversation(Base):
+    """Persistent ChatGPT-style conversation metadata per authenticated customer."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # Matches ConversationTurn.session_id
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(120), default="New Chat", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+
+
 class ConversationTurn(Base):
     __tablename__ = "conversation_turns"
 
@@ -214,4 +247,114 @@ class ConfirmationRecord(Base):
     high_value_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class MessageFeedback(Base):
+    """Stores thumbs up/down reactions on assistant messages for response improvement."""
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (UniqueConstraint("user_id", "session_id", "message_id", name="uq_feedback_msg"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    session_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    message_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    reaction: Mapped[str] = mapped_column(String(16), nullable=False)  # up | down
+    message_preview: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class UserRepeatFood(Base):
+    """Persistent user-specific saved dishes for the Repeat Foods feature."""
+
+    __tablename__ = "user_repeat_foods"
+    __table_args__ = (UniqueConstraint("user_id", "dish_id", name="uq_user_repeat_dish"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    dish_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("dishes.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    restaurant_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("restaurants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    saved_price: Mapped[float] = mapped_column(Float, nullable=False)
+    is_favourite: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    dish: Mapped["Dish"] = relationship()
+    restaurant: Mapped["Restaurant"] = relationship()
+    categories: Mapped[list["UserRepeatFoodCategory"]] = relationship(
+        back_populates="repeat_food", cascade="all, delete-orphan"
+    )
+
+
+class UserRepeatFoodCategory(Base):
+    """Many-to-many meal-time category assignments for a saved Repeat Food item."""
+
+    __tablename__ = "user_repeat_food_categories"
+    __table_args__ = (UniqueConstraint("repeat_food_id", "category", name="uq_repeat_food_category"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    repeat_food_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("user_repeat_foods.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    category: Mapped[str] = mapped_column(String(24), index=True, nullable=False)  # morning | afternoon | evening | night
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    repeat_food: Mapped["UserRepeatFood"] = relationship(back_populates="categories")
+
+
+class UserAddress(Base):
+    """Persistent delivery addresses per customer (strictly one default per user)."""
+
+    __tablename__ = "user_addresses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(32), default="Home", nullable=False)  # Home | Office | Other
+    recipient_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    mobile_number: Mapped[str] = mapped_column(String(24), default="", nullable=False)
+    complete_address: Mapped[str] = mapped_column(Text, nullable=False)
+    city: Mapped[str] = mapped_column(String(80), nullable=False)
+    state: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    postal_code: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="addresses")
+
+
+class AccountVerification(Base):
+    """Stores hashed expiring OTP codes for email/phone change verification."""
+
+    __tablename__ = "account_verifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # email | phone
+    target_value: Mapped[str] = mapped_column(String(255), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

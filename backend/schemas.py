@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 class UserRegisterRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
     name: str = Field(..., min_length=1, max_length=120)
+    phone: str | None = Field(default=None, max_length=24)
     password: str = Field(..., min_length=6, max_length=128)
     city: str = "Bengaluru"
     address: str = "Indiranagar, Bengaluru"
@@ -25,11 +26,24 @@ class UserLoginRequest(BaseModel):
     password: str
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    code: str = Field(..., min_length=4, max_length=12)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 class UserUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     city: str | None = None
     address: str | None = None
+    lat: float | None = None
+    lng: float | None = None
     diet: Literal["veg", "jain", "egg", "nonveg"] | None = None
+    diet_is_strict: bool | None = None
     allergens: list[str] | None = None
     default_budget: float | None = Field(default=None, gt=0)
     preferred_spice: int | None = Field(default=None, ge=0, le=5)
@@ -39,11 +53,19 @@ class UserProfileResponse(BaseModel):
     id: str
     email: str
     name: str
+    phone: str | None = None
+    email_verified: bool = True
+    phone_verified: bool = False
+    profile_photo_url: str | None = None
+    member_since: str | None = None
+    pending_email: str | None = None
+    pending_phone: str | None = None
     city: str
     address: str
     lat: float
     lng: float
     diet: str
+    diet_is_strict: bool = False
     allergens: list[str]
     default_budget: float
     preferred_spice: int
@@ -59,6 +81,7 @@ class RestaurantOut(BaseModel):
     id: str
     name: str
     city: str
+    state: str | None = None
     cuisine: str
     description: str
     raw_description_flagged: bool = False
@@ -71,6 +94,16 @@ class RestaurantOut(BaseModel):
     eta_minutes: int | None = None
     distance_km: float | None = None
     dish_count: int | None = None
+    image_url: str | None = None
+    cross_contact_status: str = "unverified"
+    cross_contact_label: str = "Cross-contact unverified"
+    cross_contact_info: str | None = None
+    recommendation_reason: str | None = None
+    suggested_group_qty: int | None = None
+    estimated_group_total: float | None = None
+    allergen_conflict_count: int | None = None
+    allergen_unknown_count: int | None = None
+    allergen_no_conflict_count: int | None = None
 
 
 class DishOut(BaseModel):
@@ -90,8 +123,18 @@ class DishOut(BaseModel):
     prep_minutes: int
     rating: float
     eta_minutes: int | None = None
+    image_url: str | None = None
     safety_status: str | None = None
+    safety_label: str | None = None
+    safety_blocked: bool = False
     safety_warning: str | None = None
+    allergen_conflicts: list[str] = Field(default_factory=list)
+    cross_contact_status: str = "unverified"
+    cross_contact_label: str = "Cross-contact unverified"
+    cross_contact_info: str | None = None
+    recommendation_reason: str | None = None
+    suggested_group_qty: int | None = None
+    estimated_group_total: float | None = None
 
 
 class MenuResponse(BaseModel):
@@ -115,6 +158,7 @@ class CartItemOut(BaseModel):
     dish_name: str
     restaurant_id: str | None = None
     restaurant_name: str | None = None
+    restaurant_cuisine: str | None = None
     veg_type: str
     jain_friendly: bool
     spice_level: int
@@ -123,7 +167,17 @@ class CartItemOut(BaseModel):
     quantity: int
     unit_price: float
     line_total: float
+    image_url: str | None = None
+    safety_status: str | None = None
+    safety_label: str | None = None
+    safety_blocked: bool = False
     safety_warning: str = ""
+    cross_contact_status: str = "unverified"
+    cross_contact_label: str = "Cross-contact unverified"
+    cross_contact_info: str | None = None
+    recommendation_reason: str | None = None
+    suggested_group_qty: int | None = None
+    estimated_group_total: float | None = None
 
 
 class CartResponse(BaseModel):
@@ -197,6 +251,7 @@ class OrderItemOut(BaseModel):
     quantity: int
     unit_price: float
     line_total: float
+    image_url: str | None = None
 
 
 class OrderResponse(BaseModel):
@@ -238,6 +293,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     session_id: str
+    message_id: str | None = None
     reply: str
     intent: str
     detected_language: str = "en-IN"
@@ -248,7 +304,88 @@ class ChatResponse(BaseModel):
     cart: CartResponse | None = None
     order_preview: OrderPreviewResponse | None = None
     order: OrderResponse | None = None
+    weather: dict[str, Any] | None = None
+    trace: dict[str, Any] | None = None
     safety_flags: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
     requires_clarification: bool = False
     llm_mode: str = "deterministic_fallback"
+    navigate_to: str | None = None
+    navigate_section: str | None = None
+
+
+class MessageFeedbackRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=64)
+    message_id: str = Field(..., min_length=1, max_length=64)
+    reaction: Literal["up", "down", "none"]
+    message_preview: str = Field(default="", max_length=240)
+
+
+# ---------- Dish Details & Repeat Foods ----------
+class DishDetailOut(DishOut):
+    description: str | None = None
+    description_source: str | None = None
+    description_source_label: str | None = None
+    ingredients: list[str] | None = None
+    serving_size: str | None = None
+    portion_info: str | None = None
+    category: str | None = None
+    restaurant: RestaurantOut | None = None
+    is_repeat_saved: bool = False
+
+
+class RepeatFoodCreateRequest(BaseModel):
+    dish_id: str = Field(..., min_length=1, max_length=16)
+
+
+class RepeatFoodAddToCartRequest(BaseModel):
+    quantity: int = Field(default=1, ge=1, le=50)
+    replace_cart: bool = False
+
+
+class RepeatFoodOut(BaseModel):
+    id: str
+    dish_id: str
+    restaurant_id: str
+    name: str
+    restaurant_name: str
+    restaurant_city: str
+    restaurant_cuisine: str
+    restaurant_rating: float | None = None
+    restaurant_is_open: bool
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    allergens: list[str]
+    allergen_status: str
+    prep_minutes: int
+    rating: float
+    eta_minutes: int | None = None
+    image_url: str | None = None
+    saved_price: float
+    price: float
+    price_changed: bool = False
+    price_diff: float = 0.0
+    available: bool = True
+    unavailable_reason: str | None = None
+    safety_status: str | None = None
+    safety_label: str | None = None
+    safety_blocked: bool = False
+    safety_warning: str | None = None
+    cross_contact_status: str = "unverified"
+    cross_contact_label: str = "Cross-contact unverified"
+    cross_contact_info: str | None = None
+    recommendation_reason: str | None = None
+    suggested_group_qty: int | None = None
+    estimated_group_total: float | None = None
+    is_favourite: bool = False
+    categories: list[str] = Field(default_factory=list)
+    is_uncategorized: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+
+class RepeatFoodSaveResponse(BaseModel):
+    ok: bool = True
+    already_saved: bool = False
+    item: RepeatFoodOut

@@ -19,6 +19,7 @@ from backend.config import (
     DEMO_USER_PASSWORD,
 )
 from backend.models import Cart, Dish, Restaurant, User
+from backend.services.dish_enrichment_service import map_source_dish_fields
 from backend.services.safety import CITY_COORDS, detect_prompt_injection, normalize_allergens
 
 REQUIRED_RESTAURANT_FIELDS = {
@@ -233,6 +234,7 @@ def import_dataset_to_db(db: Session, data_dir: Path | None = None, force_refres
         for d in dishes:
             allergens = normalize_allergens(d.get("allergens"))
             allergen_status = "listed" if allergens else "unknown"
+            extra = map_source_dish_fields(d)
             obj = db.get(Dish, str(d["id"]))
             if obj is None:
                 db.add(
@@ -246,8 +248,14 @@ def import_dataset_to_db(db: Session, data_dir: Path | None = None, force_refres
                         allergens_json=json.dumps(allergens),
                         allergen_status=allergen_status,
                         price=float(d["price"]),
-                        prep_minutes=int(d.get("prep_minutes", 20)),
+                        prep_minutes=int(extra.get("prep_minutes", d.get("prep_minutes", 20))),
                         rating=float(d.get("rating", 4.0)),
+                        description=extra.get("description"),
+                        description_source=extra.get("description_source"),
+                        ingredients_json=extra.get("ingredients_json"),
+                        serving_size=extra.get("serving_size"),
+                        category=extra.get("category"),
+                        portion_variant=extra.get("portion_variant"),
                     )
                 )
                 imported_dishes += 1
@@ -260,8 +268,19 @@ def import_dataset_to_db(db: Session, data_dir: Path | None = None, force_refres
                 obj.allergens_json = json.dumps(allergens)
                 obj.allergen_status = allergen_status
                 obj.price = float(d["price"])
-                obj.prep_minutes = int(d.get("prep_minutes", 20))
+                obj.prep_minutes = int(extra.get("prep_minutes", d.get("prep_minutes", 20)))
                 obj.rating = float(d.get("rating", 4.0))
+                if extra.get("description") and not obj.description_source:
+                    obj.description = extra["description"]
+                    obj.description_source = extra["description_source"]
+                if extra.get("ingredients_json"):
+                    obj.ingredients_json = extra["ingredients_json"]
+                if extra.get("serving_size"):
+                    obj.serving_size = extra["serving_size"]
+                if extra.get("category"):
+                    obj.category = extra["category"]
+                if extra.get("portion_variant"):
+                    obj.portion_variant = extra["portion_variant"]
         db.flush()
 
     _seed_demo_user(db)

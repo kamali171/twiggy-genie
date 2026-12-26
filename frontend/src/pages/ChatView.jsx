@@ -2,49 +2,95 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
   CheckCircle2,
+  CloudSun,
+  Compass,
+  Copy,
   Globe,
+  History,
   Loader2,
+  MessageSquare,
+  MessageSquarePlus,
   Mic,
-  MicOff,
   Minus,
+  Play,
   Plus,
   Send,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Square,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   User,
   Volume2,
   VolumeX,
   Wrench,
+  X,
 } from 'lucide-react';
-import { agentApi, cartApi } from '../api/client';
+import { API_BASE_URL, agentApi, cartApi, getStoredToken } from '../api/client';
 import DishCard from '../components/DishCard';
+import DishImage from '../components/DishImage';
+import { AllergenStatusBadge, CrossContactBadge } from '../components/AllergenBadge';
+
+const SHOW_DEV_TRACE = import.meta.env.VITE_SHOW_DEV_TRACE === 'true';
 
 const VOICE_LANGUAGES = [
-  { code: 'en-IN', label: 'English (IN)' },
+  { code: 'auto', label: 'Auto-detect' },
+  { code: 'en-IN', label: 'English' },
   { code: 'ta-IN', label: 'தமிழ் (Tamil)' },
   { code: 'ta-Latn', label: 'Tanglish' },
+  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
+  { code: 'ml-Latn', label: 'Manglish' },
   { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
   { code: 'hi-Latn', label: 'Hinglish' },
-  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
   { code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)' },
-  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
+  { code: 'kn-Latn', label: 'Kanglish' },
+  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
   { code: 'mr-IN', label: 'मराठी (Marathi)' },
   { code: 'bn-IN', label: 'বাংলা (Bengali)' },
+  { code: 'fr-FR', label: 'Français (French)' },
+  { code: 'it-IT', label: 'Italiano (Italian)' },
+  { code: 'es-ES', label: 'Español (Spanish)' },
+  { code: 'de-DE', label: 'Deutsch (German)' },
 ];
 
-const QUICK_PROMPTS = [
-  'I want something spicy under ₹300 without peanuts',
-  'Enakku spicy ah irukura veg food venum, 300 kulla',
-  'Enakku oru paneer dosa order pannu',
-  'Suggest something different',
-  'Make it two',
-  'Mujhe 300 rupaye ke andar vegetarian food chahiye',
-  'Order my usual',
-  'Preview my order',
+// Exactly three primary AI suggestions shown below the initial welcome message
+const MAIN_SUGGESTIONS = [
+  {
+    id: 'discover',
+    title: 'Discover Food',
+    prompt: 'Find something delicious for me today.',
+    icon: Compass,
+  },
+  {
+    id: 'smart',
+    title: 'Smart Food Suggestions',
+    prompt: 'What should I eat today based on my mood and weather?',
+    icon: CloudSun,
+  },
+  {
+    id: 'personal',
+    title: 'Personal Food Assistant',
+    prompt: 'Suggest something based on my previous orders and preferences.',
+    icon: History,
+  },
 ];
+
+function langLabel(code) {
+  return VOICE_LANGUAGES.find((l) => l.code === code)?.label || code;
+}
+
+function ttsLangCode(code) {
+  if (!code || code === 'auto') return 'en-IN';
+  if (code === 'ta-Latn') return 'en-IN';
+  if (code === 'ml-Latn') return 'en-IN';
+  if (code === 'kn-Latn') return 'en-IN';
+  if (code === 'hi-Latn') return 'hi-IN';
+  return code;
+}
 
 function renderBoldText(text) {
   return (text || '').split('\n').map((line, i) => {
@@ -72,14 +118,88 @@ function renderBoldText(text) {
   });
 }
 
+function RestaurantsPagedGrid({ restaurants, onOpenMenu }) {
+  const [visibleCount, setVisibleCount] = useState(12);
+  const shown = restaurants.slice(0, visibleCount);
+  const remaining = restaurants.length - shown.length;
+  return (
+    <div className="w-full space-y-2">
+      <div className="flex items-center justify-between text-[11px] font-semibold text-forest-800/80 px-1">
+        <span>Showing {shown.length} of {restaurants.length} restaurant{restaurants.length === 1 ? '' : 's'}</span>
+      </div>
+      <div className="grid w-full gap-2.5 sm:grid-cols-2">
+        {shown.map((r) => (
+          <button
+            key={r.id}
+            onClick={() => onOpenMenu(r.id)}
+            className="overflow-hidden rounded-2xl border border-forest-900/10 bg-white/95 text-left shadow-card transition hover:border-forest-800/30 hover:shadow-lift"
+          >
+            {r.image_url && (
+              <div className="h-24 w-full bg-cream-200 overflow-hidden">
+                <img
+                  src={r.image_url}
+                  alt={r.name}
+                  loading="lazy"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
+            <div className="p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sm text-forest-950 truncate">{r.name}</span>
+                <span className="text-[11px] font-bold text-emerald-700 shrink-0">★ {r.rating}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-forest-800/75 truncate">
+                {r.id} • {r.cuisine} • {r.city}{r.state ? `, ${r.state}` : ''}
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-[10px] font-semibold">
+                <span className={r.is_open ? 'text-emerald-700' : 'text-rose-700'}>
+                  {r.is_open ? 'Open' : 'Closed'}
+                </span>
+                <span className="text-forest-800/65">
+                  {r.eta_minutes != null ? `~${r.eta_minutes} min` : 'ETA unavailable'}
+                </span>
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+      {remaining > 0 && (
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((n) => n + 12)}
+            className="rounded-full border border-forest-900/15 bg-white px-4 py-1.5 text-xs font-semibold text-forest-900 hover:bg-cream-100 transition"
+          >
+            Load More ({remaining} left)
+          </button>
+          <button
+            type="button"
+            onClick={() => setVisibleCount(restaurants.length)}
+            className="rounded-full px-3 py-1.5 text-xs font-semibold text-forest-800 underline hover:text-forest-950"
+          >
+            Show All ({restaurants.length})
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function makeGreeting(user) {
   const firstName = user?.name?.split(' ')[0] || 'there';
   const allergens = user?.allergens?.length ? ` and avoid **${user.allergens.join(', ')}**` : '';
-  return `Hi ${firstName}! I'm **Twiggy Genie**, your AI food companion. I remember your **${
+  return `Hi ${firstName}! I'm **Twiggy Genie**, your personal AI food companion. I remember your **${
     user?.diet || 'veg'
-  }** preference${allergens}. Speak or type in **English, Tamil, Tanglish, Hindi, or Hinglish** — what are you craving in **${
+  }** preference${allergens} in **${
     user?.city || 'Bengaluru'
-  }** today?`;
+  }**. Type or speak naturally in **any language** — Tamil, Malayalam, Hindi, Kannada, English, French, Italian, Tanglish, Manglish, Hinglish & more.`;
+}
+
+function formatDuration(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export default function ChatView({
@@ -91,15 +211,45 @@ export default function ChatView({
   onRefreshCart,
   onOpenMenu,
   onGoToOrders,
+  onNavigate,
+  onOpenDish,
+  repeatIds,
+  repeatBusyId,
+  onToggleRepeat,
 }) {
   const [sessionId, setSessionId] = useState(null);
-  const [language, setLanguage] = useState('en-IN');
+  const [lastConversation, setLastConversation] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [language, setLanguage] = useState('auto');
   const [voiceReply, setVoiceReply] = useState(false);
-  const [listening, setListening] = useState(false);
+  const hydratedUserRef = useRef(null);
+
+  const activeChatKey = user?.id ? `twiggy_active_chat_${user.id}` : null;
+
+  // Voice recording & transcription state
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
   const [voiceNote, setVoiceNote] = useState('');
+  const [voiceError, setVoiceError] = useState('');
+  const [transcriptMeta, setTranscriptMeta] = useState(null); // { detectedLanguage, provider }
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const cancelRecordRef = useRef(false);
+  const speechFallbackRef = useRef(null);
+
+  // Message hover actions state
+  const [copiedId, setCopiedId] = useState(null);
+  const [speakingId, setSpeakingId] = useState(null);
+  const [reactions, setReactions] = useState({}); // { [msgId]: 'up' | 'down' }
+
   const [liveTrace, setLiveTrace] = useState([]);
   const [messages, setMessages] = useState([
     {
+      id: 'greeting',
       role: 'assistant',
       isGreeting: true,
       text: makeGreeting(user),
@@ -111,8 +261,102 @@ export default function ChatView({
   const [loading, setLoading] = useState(false);
   const [highValAck, setHighValAck] = useState(false);
   const endRef = useRef(null);
+  const inputRef = useRef(null);
   const sentInitialPromptRef = useRef(null);
-  const recognitionRef = useRef(null);
+
+  const showWelcomeSuggestions = messages.length === 1 && messages[0]?.isGreeting;
+
+  const makeWelcomeList = () => [
+    {
+      id: 'greeting',
+      role: 'assistant',
+      isGreeting: true,
+      text: makeGreeting(user),
+      safetyFlags: [],
+      toolCalls: [],
+    },
+  ];
+
+  const refreshLastConversation = async (excludeSessionId = sessionId) => {
+    try {
+      const res = await agentApi.latestConversation(excludeSessionId);
+      setLastConversation(res.conversation || null);
+      return res.conversation || null;
+    } catch {
+      setLastConversation(null);
+      return null;
+    }
+  };
+
+  const openConversation = async (convId) => {
+    if (!convId) return;
+    stopSpeech();
+    setHistoryLoading(true);
+    try {
+      const detail = await agentApi.getConversation(convId);
+      setSessionId(detail.id);
+      if (activeChatKey) localStorage.setItem(activeChatKey, detail.id);
+      setReactions(detail.reactions || {});
+      const restored = (detail.messages || []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        intent: m.intent,
+        detectedLanguage: m.detectedLanguage,
+        navigateTo: m.navigateTo || null,
+        navigateSection: m.navigateSection || null,
+        recommendations: m.recommendations || [],
+        restaurants: m.restaurants || [],
+        safetyFlags: m.safetyFlags || [],
+        toolCalls: m.toolCalls || [],
+        trace: m.trace || null,
+        streaming: false,
+      }));
+      setMessages(restored.length ? [...makeWelcomeList(), ...restored] : makeWelcomeList());
+      setVoiceNote('');
+      setVoiceError('');
+      setTranscriptMeta(null);
+      setHistoryOpen(false);
+      // Update latest previous conversation excluding the newly opened chat
+      refreshLastConversation(detail.id);
+    } catch {
+      setVoiceError('Could not load the selected conversation.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  // Restore exact active chat (or most recently active) on load/refresh — never loads all 597 records!
+  useEffect(() => {
+    if (!user?.id || hydratedUserRef.current === user.id) return;
+    hydratedUserRef.current = user.id;
+    (async () => {
+      if (initialPrompt) {
+        refreshLastConversation(null);
+        return;
+      }
+      const savedId = activeChatKey ? localStorage.getItem(activeChatKey) : null;
+      if (savedId === '__new__') {
+        setSessionId(null);
+        setMessages(makeWelcomeList());
+        refreshLastConversation(null);
+        return;
+      }
+      if (savedId) {
+        try {
+          await openConversation(savedId);
+          return;
+        } catch {
+          /* fall through to latest */
+        }
+      }
+      const latest = await refreshLastConversation(null);
+      if (latest?.id) {
+        await openConversation(latest.id);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   useEffect(() => {
     setMessages((prev) =>
@@ -124,29 +368,118 @@ export default function ChatView({
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, liveTrace]);
 
-  const speakText = (rawText, langOverride) => {
-    if (!voiceReply || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  // Clean up audio streams, timers, and speech synthesis on unmount
+  useEffect(() => {
+    return () => {
+      cleanupAudioStream();
+      speechFallbackRef.current?.stop?.();
+      window.speechSynthesis?.cancel();
+    };
+  }, []);
+
+  const cleanupAudioStream = () => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+  };
+
+  const stopSpeech = () => {
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      /* ignore */
+    }
+    setSpeakingId(null);
+  };
+
+  const speakMessage = (msgId, rawText, langOverride) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setVoiceError('Speech playback is not supported in this browser.');
+      return;
+    }
+    if (speakingId === msgId) {
+      stopSpeech();
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
-      const plain = (rawText || '').replace(/[*`_#]/g, '').replace(/₹/g, 'rupees ');
-      const utter = new SpeechSynthesisUtterance(plain.slice(0, 450));
-      const target = langOverride || language;
-      utter.lang = target === 'ta-Latn' ? 'en-IN' : target === 'hi-Latn' ? 'hi-IN' : target;
+      const plain = (rawText || '').replace(/[*`_#]/g, '').replace(/₹/g, 'rupees ').replace(/`[^`]+`/g, '');
+      const utter = new SpeechSynthesisUtterance(plain.slice(0, 600));
+      const targetLang = ttsLangCode(langOverride || (language === 'auto' ? 'en-IN' : language));
+      utter.lang = targetLang;
+      const voices = window.speechSynthesis.getVoices?.() || [];
+      const exact = voices.find((v) => v.lang?.toLowerCase() === targetLang.toLowerCase());
+      const prefix = voices.find((v) => v.lang?.toLowerCase().startsWith(targetLang.slice(0, 2).toLowerCase()));
+      if (exact || prefix) utter.voice = exact || prefix;
       utter.rate = 1.0;
+      utter.onend = () => setSpeakingId(null);
+      utter.onerror = () => setSpeakingId(null);
+      setSpeakingId(msgId);
       window.speechSynthesis.speak(utter);
     } catch {
-      /* ignore TTS errors */
+      setSpeakingId(null);
+    }
+  };
+
+  const handleCopyMessage = async (msgId, text) => {
+    const plain = (text || '').trim();
+    try {
+      await navigator.clipboard.writeText(plain);
+      setCopiedId(msgId);
+      setTimeout(() => setCopiedId((cur) => (cur === msgId ? null : cur)), 1800);
+    } catch {
+      // Fallback for non-secure contexts
+      const ta = document.createElement('textarea');
+      ta.value = plain;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopiedId(msgId);
+      setTimeout(() => setCopiedId((cur) => (cur === msgId ? null : cur)), 1800);
+    }
+  };
+
+  const handleReaction = async (msg, reaction) => {
+    const msgId = msg.id;
+    if (!msgId) return;
+    const nextReaction = reactions[msgId] === reaction ? 'none' : reaction;
+    setReactions((prev) => ({
+      ...prev,
+      [msgId]: nextReaction === 'none' ? undefined : nextReaction,
+    }));
+    if (sessionId && !msg.isGreeting && !msg.streaming) {
+      try {
+        await agentApi.saveFeedback({
+          session_id: sessionId,
+          message_id: msgId,
+          reaction: nextReaction,
+          message_preview: (msg.text || '').slice(0, 200),
+        });
+      } catch {
+        /* keep local feedback UX smooth */
+      }
     }
   };
 
   const sendMessage = async (text, extra = {}) => {
     const trimmed = (text || '').trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || transcribing) return;
+    stopSpeech();
     if (!extra.confirm_order) {
-      setMessages((prev) => [...prev, { role: 'user', text: trimmed }]);
+      setMessages((prev) => [...prev, { id: `user_${Date.now()}`, role: 'user', text: trimmed }]);
     }
     setInput('');
     setVoiceNote('');
+    setVoiceError('');
+    setTranscriptMeta(null);
     setLiveTrace([]);
     setLoading(true);
 
@@ -157,11 +490,11 @@ export default function ChatView({
     ]);
 
     try {
-      const token = localStorage.getItem('twiggy_user_token');
+      const token = getStoredToken();
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['X-User-Token'] = token;
 
-      const resp = await fetch('/api/agent/chat/stream', {
+      const resp = await fetch(`${API_BASE_URL}/agent/chat/stream`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -207,11 +540,17 @@ export default function ChatView({
             );
           } else if (ev.type === 'final') {
             const res = ev.data;
+            const finalId = res.message_id || streamMsgId;
             setSessionId(res.session_id);
+            if (activeChatKey && res.session_id) {
+              localStorage.setItem(activeChatKey, res.session_id);
+            }
+            refreshLastConversation(res.session_id);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === streamMsgId
                   ? {
+                      id: finalId,
                       role: 'assistant',
                       text: res.reply,
                       intent: res.intent,
@@ -221,16 +560,25 @@ export default function ChatView({
                       cart: res.cart,
                       orderPreview: res.order_preview,
                       order: res.order,
+                      weather: res.weather,
+                      trace: res.trace,
                       safetyFlags: res.safety_flags || [],
                       toolCalls: res.tool_calls || [],
                       requiresConfirmation: res.requires_confirmation,
                       llmMode: res.llm_mode,
+                      navigateTo: res.navigate_to || null,
+                      navigateSection: res.navigate_section || null,
                       streaming: false,
                     }
                   : m
               )
             );
-            speakText(res.reply, res.detected_language);
+            if (res.intent === 'navigate_website' && res.navigate_to && onNavigate) {
+              setTimeout(() => onNavigate(res.navigate_to, res.navigate_section), 350);
+            }
+            if (voiceReply) {
+              speakMessage(finalId, res.reply, res.detected_language);
+            }
             if (res.cart || res.order) {
               onRefreshCart();
             }
@@ -247,8 +595,9 @@ export default function ChatView({
         prev.map((m) =>
           m.id === streamMsgId
             ? {
+                id: streamMsgId,
                 role: 'assistant',
-                text: `Sorry, something went wrong reaching AI Genie: ${err.message}. Make sure the FastAPI backend is running on port 8080.`,
+                text: `Sorry, something went wrong reaching AI Genie: ${err.message}. Make sure the FastAPI backend is running on port 8000.`,
                 isError: true,
                 streaming: false,
               }
@@ -272,16 +621,20 @@ export default function ChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPrompt]);
 
-  const handleClearChat = async () => {
-    if (sessionId) {
-      try {
-        await agentApi.clearHistory(sessionId);
-      } catch {
-        /* ignore */
-      }
-    }
+  const handleNewChat = () => {
+    stopSpeech();
     setSessionId(null);
-    setMessages([{ role: 'assistant', isGreeting: true, text: makeGreeting(user), safetyFlags: [], toolCalls: [] }]);
+    if (activeChatKey) localStorage.setItem(activeChatKey, '__new__');
+    setReactions({});
+    setTranscriptMeta(null);
+    setVoiceNote('');
+    setVoiceError('');
+    setHighValAck(false);
+    setHistoryOpen(false);
+    setMessages(makeWelcomeList());
+    // Previously active conversation now becomes the latest previous conversation!
+    refreshLastConversation(null);
+    inputRef.current?.focus();
   };
 
   const handleCartInlineMutate = async (payload) => {
@@ -293,39 +646,149 @@ export default function ChatView({
     }
   };
 
-  const toggleVoiceInput = () => {
+  // Fallback to browser Web Speech API when backend Whisper is unreachable/unconfigured
+  const startBrowserSpeechFallback = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setVoiceNote('Voice recognition is best supported in Chrome or Edge.');
-      return;
-    }
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
+      setVoiceError('Neither Groq Whisper nor browser speech recognition is available. Please type your message.');
       return;
     }
     const rec = new SpeechRecognition();
-    rec.lang = language === 'ta-Latn' ? 'en-IN' : language === 'hi-Latn' ? 'en-IN' : language;
+    rec.lang = language === 'auto' ? 'en-IN' : ttsLangCode(language);
     rec.interimResults = false;
     rec.maxAlternatives = 1;
-    recognitionRef.current = rec;
+    speechFallbackRef.current = rec;
+    setVoiceError('');
     rec.onstart = () => {
-      setListening(true);
-      setVoiceNote(`Listening (${VOICE_LANGUAGES.find((l) => l.code === language)?.label || language})…`);
+      setRecording(true);
+      setVoiceNote(`Listening via browser fallback (${langLabel(rec.lang)})…`);
     };
     rec.onerror = (e) => {
-      setListening(false);
-      setVoiceNote(`Voice error: ${e.error}. Try again or type your message.`);
+      setRecording(false);
+      setVoiceError(`Microphone error: ${e.error}.`);
+      setVoiceNote('');
     };
-    rec.onend = () => setListening(false);
+    rec.onend = () => setRecording(false);
     rec.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      const transcript = (event.results?.[0]?.[0]?.transcript || '').trim();
       if (transcript) {
-        setVoiceNote(`Heard: “${transcript}”`);
-        sendMessage(transcript);
+        setInput(transcript);
+        setTranscriptMeta({ detectedLanguage: rec.lang, provider: 'browser_speech' });
+        setVoiceNote('Review or edit the transcription below, then press Send.');
+        inputRef.current?.focus();
       }
     };
     rec.start();
+  };
+
+  const startVoiceRecording = async () => {
+    setVoiceError('');
+    setVoiceNote('');
+    setTranscriptMeta(null);
+    stopSpeech();
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      startBrowserSpeechFallback();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      cancelRecordRef.current = false;
+      audioChunksRef.current = [];
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldCancel = cancelRecordRef.current;
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        cleanupAudioStream();
+        setRecording(false);
+        setRecordingSeconds(0);
+
+        if (shouldCancel) {
+          setVoiceNote('Recording cancelled.');
+          return;
+        }
+        if (blob.size < 600) {
+          setVoiceError('Recording was too short. Hold and speak clearly, then tap Stop.');
+          return;
+        }
+
+        // Step 2 & 3: Transcribe via Groq Whisper and display editable text BEFORE sending
+        setTranscribing(true);
+        setVoiceNote('Transcribing speech with multilingual Whisper…');
+        try {
+          const res = await agentApi.transcribe(blob, language);
+          if (res?.ok && res.text) {
+            setInput(res.text);
+            setTranscriptMeta({
+              detectedLanguage: res.detected_language || 'auto',
+              provider: res.provider || 'groq_whisper',
+            });
+            setVoiceNote('Transcription ready — edit if needed, then press Send.');
+            inputRef.current?.focus();
+          } else {
+            setVoiceNote('');
+            setVoiceError(res?.error || 'Could not transcribe audio. You can edit/type your message instead.');
+          }
+        } catch (err) {
+          setVoiceNote('');
+          setVoiceError(`Transcription failed: ${err.response?.data?.detail || err.message}`);
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      cleanupAudioStream();
+      setRecording(false);
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setVoiceError('Microphone access was denied. Allow microphone permission in your browser settings and try again.');
+      } else {
+        setVoiceError(`Could not start microphone: ${err.message}`);
+      }
+    }
+  };
+
+  const stopVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      cancelRecordRef.current = false;
+      mediaRecorderRef.current.stop();
+    } else if (speechFallbackRef.current) {
+      speechFallbackRef.current.stop();
+      setRecording(false);
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      cancelRecordRef.current = true;
+      mediaRecorderRef.current.stop();
+    } else if (speechFallbackRef.current) {
+      speechFallbackRef.current.abort?.();
+      setRecording(false);
+      setVoiceNote('Recording cancelled.');
+    }
   };
 
   const handleConfirmPreview = (preview) => {
@@ -338,29 +801,33 @@ export default function ChatView({
   };
 
   return (
-    <div className="grid gap-5 lg:grid-cols-12">
+    <div className="grid gap-4 lg:grid-cols-12 lg:h-full lg:min-h-0">
       {/* Main Chat Column */}
-      <div className="lg:col-span-8 flex flex-col glass-panel rounded-[2rem] overflow-hidden h-[calc(100vh-140px)] min-h-[560px]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-forest-900/10 bg-forest-900 px-5 py-3 text-cream-50">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-limeaccent-400 text-forest-950">
-              <Bot className="h-5 w-5" />
+      <div className="lg:col-span-8 flex flex-col glass-panel rounded-3xl overflow-hidden min-h-[480px] h-[calc(100dvh-90px)] lg:h-full lg:min-h-0">
+        {/* Compact Header (single horizontal row on desktop) */}
+        <div className="shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 border-b border-forest-900/10 bg-forest-900 px-4 py-2.5 text-cream-50">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-limeaccent-400 text-forest-950">
+              <Bot className="h-4 w-4" />
             </div>
-            <div>
-              <div className="font-display text-base font-bold leading-tight">Twiggy Genie Assistant</div>
-              <div className="text-[11px] text-limeaccent-300/90 flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-limeaccent-400" />
-                Live SSE Stream • Tamil / Tanglish / Hindi / English
+            <div className="min-w-0">
+              <div className="font-display text-sm sm:text-base font-bold leading-tight truncate">
+                Twiggy Genie Assistant
+              </div>
+              <div className="text-[10px] text-limeaccent-300/90 flex items-center gap-1.5 truncate">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-limeaccent-400" />
+                Live SSE • Auto-detect multilingual • Voice &amp; Weather
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <div className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px]">
               <Globe className="h-3.5 w-3.5 text-limeaccent-300" />
               <select
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
+                aria-label="Preferred language"
                 className="bg-transparent text-cream-50 outline-none text-[11px] font-medium cursor-pointer"
               >
                 {VOICE_LANGUAGES.map((l) => (
@@ -372,10 +839,10 @@ export default function ChatView({
             </div>
             <button
               onClick={() => {
-                if (voiceReply) window.speechSynthesis?.cancel();
+                if (voiceReply) stopSpeech();
                 setVoiceReply((v) => !v);
               }}
-              title={voiceReply ? 'Mute spoken replies' : 'Speak replies aloud'}
+              title={voiceReply ? 'Mute automatic voice replies' : 'Speak AI replies aloud automatically'}
               className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition ${
                 voiceReply ? 'bg-limeaccent-400 text-forest-950' : 'bg-white/10 text-cream-50 hover:bg-white/20'
               }`}
@@ -383,185 +850,437 @@ export default function ChatView({
               {voiceReply ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </button>
             <button
-              onClick={handleClearChat}
-              title="Clear chat history"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-cream-50 hover:bg-rose-500/80 transition"
+              type="button"
+              onClick={() => {
+                refreshLastConversation(sessionId);
+                setHistoryOpen((v) => !v);
+              }}
+              title="Open Last Chat"
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                historyOpen ? 'bg-limeaccent-400 text-forest-950' : 'bg-white/10 text-cream-50 hover:bg-white/20'
+              }`}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <History className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Chats</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleNewChat}
+              title="Start a New Chat"
+              className="inline-flex items-center gap-1 rounded-full bg-limeaccent-400 px-3 py-1.5 text-[11px] font-bold text-forest-950 hover:bg-limeaccent-300 transition"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">New Chat</span>
             </button>
           </div>
         </div>
 
-        {/* Message Stream */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {messages.map((m, idx) => (
-            <div key={m.id || idx} className={`flex gap-2.5 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              {m.role === 'assistant' && (
-                <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-forest-800 text-limeaccent-400">
-                  <Sparkles className="h-4 w-4" />
-                </div>
-              )}
-
-              <div className={`max-w-[88%] space-y-2.5 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                <div
-                  className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                    m.role === 'user'
-                      ? 'bg-forest-800 text-cream-50 rounded-tr-sm'
-                      : m.isError
-                      ? 'bg-rose-50 text-rose-900 border border-rose-200 rounded-tl-sm'
-                      : 'bg-white text-forest-950 border border-forest-900/10 rounded-tl-sm'
-                  }`}
-                >
-                  {m.text ? renderBoldText(m.text) : (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-forest-700">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working…
+        {/* Compact Single Previous Chat Panel (ONLY the most recently active previous conversation) */}
+        {historyOpen && (
+          <div className="border-b border-forest-900/10 bg-cream-100/95 px-4 py-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-forest-900">
+                Last Previous Chat
+              </span>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-forest-900 hover:bg-cream-200"
+                aria-label="Close Last Chat panel"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {historyLoading ? (
+              <div className="text-xs text-forest-800/70 py-1.5">Loading conversation…</div>
+            ) : !lastConversation ? (
+              <div className="text-xs text-forest-800/65 py-1.5 italic">
+                No previous conversation found. Your older chats stay safely saved in the database.
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-forest-900/10 bg-white px-4 py-3 shadow-sm">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0 text-forest-700" />
+                    <span className="truncate text-xs font-bold text-forest-950">
+                      {lastConversation.title}
                     </span>
+                  </div>
+                  {lastConversation.last_message_preview && (
+                    <p className="truncate text-[11px] text-forest-800/75 pl-5">
+                      {lastConversation.last_message_preview}
+                    </p>
+                  )}
+                  <div className="text-[10px] text-forest-700/70 pl-5">
+                    Updated{' '}
+                    {new Date(lastConversation.last_message_at || lastConversation.updated_at).toLocaleString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                    {' • '}
+                    {lastConversation.message_count} message{lastConversation.message_count === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openConversation(lastConversation.id)}
+                  className="btn-primary !py-1.5 !px-4 !text-xs shrink-0"
+                >
+                  Open Chat
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Message Stream (ONLY this region scrolls) */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
+          {messages.map((m, idx) => {
+            const msgId = m.id || `msg_${idx}`;
+            const isUser = m.role === 'user';
+            const isSpeaking = speakingId === msgId;
+            const myReaction = reactions[msgId];
+
+            return (
+              <div key={msgId} className="space-y-4">
+                <div className={`group/msg flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  {!isUser && (
+                    <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-forest-800 text-limeaccent-400">
+                      <Sparkles className="h-4 w-4" />
+                    </div>
+                  )}
+
+                  <div className={`max-w-[88%] space-y-2 ${isUser ? 'flex flex-col items-end' : 'flex flex-col items-start'}`}>
+                    <div className="relative">
+                      <div
+                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                          isUser
+                            ? 'bg-forest-800 text-cream-50 rounded-tr-sm'
+                            : m.isError
+                            ? 'bg-rose-50 text-rose-900 border border-rose-200 rounded-tl-sm'
+                            : 'bg-white text-forest-950 border border-forest-900/10 rounded-tl-sm'
+                        }`}
+                      >
+                        {m.text ? renderBoldText(m.text) : (
+                          <span className="inline-flex items-center gap-1.5 text-xs text-forest-700">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working…
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Message Hover / Focus Action Toolbar (accessible on mobile without overlapping text) */}
+                      {m.text && !m.streaming && (
+                        <div
+                          className={`mt-1 flex items-center gap-1 transition-opacity duration-150 ${
+                            isUser ? 'justify-end' : 'justify-start'
+                          } opacity-100 sm:opacity-0 sm:group-hover/msg:opacity-100 sm:focus-within:opacity-100`}
+                        >
+                          <div className="inline-flex items-center gap-0.5 rounded-full border border-forest-900/10 bg-cream-50/95 px-1.5 py-0.5 shadow-sm backdrop-blur-sm">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMessage(msgId, m.text)}
+                              title="Copy message"
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-forest-800 hover:bg-cream-200 transition"
+                            >
+                              {copiedId === msgId ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-700" />
+                                  <span className="text-emerald-700">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span className="sr-only sm:not-sr-only">Copy</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => speakMessage(msgId, m.text, m.detectedLanguage)}
+                              title={isSpeaking ? 'Stop speaking' : 'Speak message'}
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium transition ${
+                                isSpeaking
+                                  ? 'bg-limeaccent-400/50 text-forest-950'
+                                  : 'text-forest-800 hover:bg-cream-200'
+                              }`}
+                            >
+                              {isSpeaking ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-2.5 w-2.5" />}
+                              <span className="sr-only sm:not-sr-only">{isSpeaking ? 'Stop' : 'Speak'}</span>
+                            </button>
+
+                            {!isUser && !m.isGreeting && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReaction({ ...m, id: msgId }, 'up')}
+                                  title="Helpful response"
+                                  aria-label="Thumbs up"
+                                  className={`rounded-full p-1 transition ${
+                                    myReaction === 'up'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'text-forest-800/75 hover:bg-cream-200'
+                                  }`}
+                                >
+                                  <ThumbsUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReaction({ ...m, id: msgId }, 'down')}
+                                  title="Not helpful"
+                                  aria-label="Thumbs down"
+                                  className={`rounded-full p-1 transition ${
+                                    myReaction === 'down'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'text-forest-800/75 hover:bg-cream-200'
+                                  }`}
+                                >
+                                  <ThumbsDown className="h-3 w-3" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Customer-friendly Pills (internal MCP/intent/LLM/fallback traces hidden unless VITE_SHOW_DEV_TRACE=true) */}
+                    {(m.weather?.available ||
+                      (m.detectedLanguage && m.detectedLanguage !== 'en-IN') ||
+                      m.safetyFlags?.includes('allergen_conflict_detected') ||
+                      m.safetyFlags?.includes('high_value_confirmation_required') ||
+                      (SHOW_DEV_TRACE && (m.trace || m.toolCalls?.length > 0 || m.llmMode))) && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {SHOW_DEV_TRACE && m.trace?.intent && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-forest-900/10 px-2.5 py-0.5 text-[10px] font-semibold text-forest-900">
+                            intent: {m.trace.intent}
+                          </span>
+                        )}
+                        {m.weather?.available && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                            <CloudSun className="h-3 w-3" />
+                            {m.weather.city}: {m.weather.temperature_c}°C • {m.weather.condition}
+                          </span>
+                        )}
+                        {m.detectedLanguage && m.detectedLanguage !== 'en-IN' && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-900">
+                            <Globe className="h-2.5 w-2.5" /> {langLabel(m.detectedLanguage)}
+                          </span>
+                        )}
+                        {SHOW_DEV_TRACE && m.llmMode && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                              m.llmMode.startsWith('groq:') || m.llmMode.startsWith('gemini:')
+                                ? 'bg-limeaccent-400/35 text-forest-950'
+                                : 'bg-cream-200 text-forest-800'
+                            }`}
+                          >
+                            <Sparkles className="h-2.5 w-2.5" /> {m.llmMode}
+                            {m.trace?.duration_ms ? ` • ${Math.round(m.trace.duration_ms)}ms` : ''}
+                          </span>
+                        )}
+                        {SHOW_DEV_TRACE && m.trace?.fallback_used && m.trace?.fallback_reason && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                            fallback: {m.trace.fallback_reason}
+                          </span>
+                        )}
+                        {SHOW_DEV_TRACE && m.toolCalls?.map((tc, tIdx) => (
+                          <span
+                            key={tIdx}
+                            className="inline-flex items-center gap-1 rounded-full bg-forest-800/10 px-2.5 py-0.5 text-[10px] font-semibold text-forest-800"
+                          >
+                            <Wrench className="h-2.5 w-2.5" /> MCP: {tc.tool}
+                          </span>
+                        ))}
+                        {m.safetyFlags?.includes('prompt_injection_neutralized') && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                            <ShieldCheck className="h-3 w-3" /> Safe Data Filter
+                          </span>
+                        )}
+                        {m.safetyFlags?.includes('allergen_conflict_detected') && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                            <AlertTriangle className="h-3 w-3" /> Allergen Guard
+                          </span>
+                        )}
+                        {m.safetyFlags?.includes('high_value_confirmation_required') && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-semibold text-rose-900">
+                            <AlertTriangle className="h-3 w-3" /> High-Value &gt; ₹2,000 Gate
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {m.restaurants?.length > 0 && (
+                      <RestaurantsPagedGrid restaurants={m.restaurants} onOpenMenu={onOpenMenu} />
+                    )}
+
+                    {m.recommendations?.length > 0 && (
+                      <div className="grid w-full gap-2.5 sm:grid-cols-2">
+                        {m.recommendations.slice(0, 4).map((d) => (
+                          <DishCard
+                            key={d.id}
+                            dish={d}
+                            onAddToCart={onAddToCart}
+                            onOpenDish={onOpenDish}
+                            isRepeatSaved={repeatIds?.has(d.id)}
+                            repeatBusy={repeatBusyId === d.id}
+                            onToggleRepeat={onToggleRepeat}
+                            compact
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {m.orderPreview && (
+                      <div className="w-full rounded-2xl border-2 border-forest-800/25 bg-cream-50 p-4 space-y-3 shadow-card">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display font-bold text-forest-950">
+                            Confirm Order • {m.orderPreview.restaurant_name}
+                          </span>
+                          <span className="rounded-full bg-limeaccent-400/35 px-2.5 py-0.5 text-xs font-bold text-forest-950">
+                            ₹{m.orderPreview.total_amount.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-forest-800/80">
+                          Customer: <strong>{m.orderPreview.customer_name || user?.name}</strong> • ID:{' '}
+                          <code className="font-mono">{m.orderPreview.confirmation_id || m.orderPreview.confirmation_token}</code>
+                        </div>
+                        <div className="text-xs text-forest-800/80 space-y-1.5">
+                          {m.orderPreview.items.map((it) => (
+                            <div key={it.dish_id} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <DishImage
+                                    src={it.image_url}
+                                    alt={it.dish_name}
+                                    className="h-9 w-9 shrink-0 rounded-lg border border-forest-900/10"
+                                  />
+                                  <div className="min-w-0">
+                                    <span className="block truncate">{it.quantity}× {it.dish_name}</span>
+                                    <AllergenStatusBadge
+                                      status={it.safety_status}
+                                      label={it.safety_label}
+                                      allergens={it.allergens}
+                                      className="mt-0.5"
+                                    />
+                                  </div>
+                                </div>
+                                <span className="shrink-0 font-semibold">₹{it.line_total.toFixed(2)}</span>
+                              </div>
+                              <CrossContactBadge status={it.cross_contact_status} info={it.cross_contact_info} />
+                              {it.safety_warning && (
+                                <p className={`text-[10px] ${it.safety_status === 'conflict' ? 'text-rose-800 font-semibold' : 'text-amber-800'}`}>
+                                  {it.safety_warning}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                          <div className="border-t border-forest-900/10 pt-1.5 flex justify-between">
+                            <span>GST + Delivery</span>
+                            <span>₹{(m.orderPreview.tax_amount + m.orderPreview.delivery_fee).toFixed(2)}</span>
+                          </div>
+                        </div>
+                        {m.orderPreview.high_value_confirmation_required && (
+                          <label className="flex items-start gap-2 rounded-xl bg-rose-50 p-2.5 text-xs text-rose-900">
+                            <input
+                              type="checkbox"
+                              checked={highValAck}
+                              onChange={(e) => setHighValAck(e.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <span>
+                              I explicitly confirm placing this high-value order exceeding ₹{m.orderPreview.high_value_threshold}.
+                            </span>
+                          </label>
+                        )}
+                        <button
+                          onClick={() => handleConfirmPreview(m.orderPreview)}
+                          disabled={
+                            loading ||
+                            m.orderPreview.items?.some((it) => it.safety_blocked || it.safety_status === 'conflict') ||
+                            (m.orderPreview.high_value_confirmation_required && !highValAck)
+                          }
+                          className="btn-primary w-full disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {m.orderPreview.items?.some((it) => it.safety_blocked || it.safety_status === 'conflict')
+                            ? 'Resolve Allergen Block First'
+                            : `Confirm & Place Order (₹${m.orderPreview.total_amount.toFixed(2)})`}
+                        </button>
+                      </div>
+                    )}
+
+                    {m.order && (
+                      <button
+                        onClick={onGoToOrders}
+                        className="inline-flex items-center gap-2 rounded-full bg-emerald-100 px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 transition"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Track Order {m.order.id} ({m.order.status.replace(/_/g, ' ')}) →
+                      </button>
+                    )}
+
+                    {m.navigateTo && onNavigate && !m.order && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(m.navigateTo, m.navigateSection)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-forest-900/15 bg-forest-900 px-3.5 py-1.5 text-xs font-semibold text-limeaccent-300 shadow-sm hover:bg-forest-800 transition"
+                      >
+                        <Compass className="h-3.5 w-3.5" />
+                        Open{' '}
+                        {m.navigateSection
+                          ? m.navigateSection === 'security'
+                            ? 'Security'
+                            : m.navigateSection === 'account'
+                            ? 'My Account'
+                            : 'Preferences'
+                          : ({
+                              home: 'Home',
+                              discover: 'Discover',
+                              recommendations: 'For You',
+                              repeat: 'Repeat Foods',
+                              cart: 'Cart',
+                              orders: 'Track Orders',
+                              profile: 'Profile',
+                            }[m.navigateTo] || m.navigateTo)}{' '}
+                        →
+                      </button>
+                    )}
+                  </div>
+
+                  {isUser && (
+                    <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cream-200 text-forest-800">
+                      <User className="h-4 w-4" />
+                    </div>
                   )}
                 </div>
 
-                {/* Live / Completed Tool Call & Safety Trace */}
-                {(m.safetyFlags?.length > 0 || m.toolCalls?.length > 0 || m.llmMode || m.detectedLanguage) && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {m.detectedLanguage && m.detectedLanguage !== 'en-IN' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-900">
-                        <Globe className="h-2.5 w-2.5" /> {m.detectedLanguage}
-                      </span>
-                    )}
-                    {m.llmMode && (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                          m.llmMode.startsWith('groq:')
-                            ? 'bg-limeaccent-400/35 text-forest-950'
-                            : 'bg-cream-200 text-forest-800'
-                        }`}
-                      >
-                        <Sparkles className="h-2.5 w-2.5" /> {m.llmMode}
-                      </span>
-                    )}
-                    {m.toolCalls?.map((tc, tIdx) => (
-                      <span
-                        key={tIdx}
-                        className="inline-flex items-center gap-1 rounded-full bg-forest-800/10 px-2.5 py-0.5 text-[10px] font-semibold text-forest-800"
-                      >
-                        <Wrench className="h-2.5 w-2.5" /> MCP: {tc.tool}
-                      </span>
-                    ))}
-                    {m.safetyFlags?.includes('prompt_injection_neutralized') && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-900">
-                        <ShieldCheck className="h-3 w-3" /> Injection Neutralized
-                      </span>
-                    )}
-                    {m.safetyFlags?.includes('allergen_conflict_detected') && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                        <AlertTriangle className="h-3 w-3" /> Allergen Guard
-                      </span>
-                    )}
-                    {m.safetyFlags?.includes('high_value_confirmation_required') && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-semibold text-rose-900">
-                        <AlertTriangle className="h-3 w-3" /> High-Value &gt; ₹2,000 Gate
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {m.restaurants?.length > 0 && (
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    {m.restaurants.slice(0, 4).map((r) => (
+                {/* Exactly THREE main AI suggestions inside the chat area, right below the welcome message */}
+                {idx === 0 && showWelcomeSuggestions && (
+                  <div className="grid gap-2.5 pl-0 sm:pl-10 grid-cols-1 sm:grid-cols-3">
+                    {MAIN_SUGGESTIONS.map(({ id, title, prompt, icon: Icon }) => (
                       <button
-                        key={r.id}
-                        onClick={() => onOpenMenu(r.id)}
-                        className="rounded-2xl border border-forest-900/10 bg-white/95 p-3 text-left shadow-card transition hover:border-forest-800/30 hover:shadow-lift"
+                        key={id}
+                        type="button"
+                        onClick={() => sendMessage(prompt)}
+                        className="group flex flex-col items-start gap-1.5 rounded-2xl border border-forest-900/12 bg-white/90 p-3.5 text-left shadow-card transition hover:-translate-y-0.5 hover:border-forest-800/35 hover:bg-limeaccent-400/15 hover:shadow-lift"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-sm text-forest-950 truncate">{r.name}</span>
-                          <span className="text-[11px] font-bold text-emerald-700">★ {r.rating}</span>
+                        <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-forest-800 text-limeaccent-400 transition group-hover:scale-105">
+                          <Icon className="h-4 w-4" />
                         </div>
-                        <div className="mt-1 text-xs text-forest-800/70">
-                          {r.cuisine} • {r.city} • {r.is_open ? `~${r.eta_minutes} min` : 'Closed'}
-                        </div>
+                        <div className="text-xs font-bold text-forest-950">{title}</div>
+                        <p className="text-[11px] leading-snug text-forest-800/75">{prompt}</p>
                       </button>
                     ))}
                   </div>
                 )}
-
-                {m.recommendations?.length > 0 && (
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    {m.recommendations.slice(0, 4).map((d) => (
-                      <DishCard key={d.id} dish={d} onAddToCart={onAddToCart} compact />
-                    ))}
-                  </div>
-                )}
-
-                {m.orderPreview && (
-                  <div className="rounded-2xl border-2 border-forest-800/25 bg-cream-50 p-4 space-y-3 shadow-card">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display font-bold text-forest-950">
-                        Confirm Order • {m.orderPreview.restaurant_name}
-                      </span>
-                      <span className="rounded-full bg-limeaccent-400/35 px-2.5 py-0.5 text-xs font-bold text-forest-950">
-                        ₹{m.orderPreview.total_amount.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-forest-800/80">
-                      Customer: <strong>{m.orderPreview.customer_name || user?.name}</strong> • ID:{' '}
-                      <code className="font-mono">{m.orderPreview.confirmation_id || m.orderPreview.confirmation_token}</code>
-                    </div>
-                    <div className="text-xs text-forest-800/80 space-y-1">
-                      {m.orderPreview.items.map((it) => (
-                        <div key={it.dish_id} className="flex justify-between">
-                          <span>{it.quantity}× {it.dish_name}</span>
-                          <span className="font-semibold">₹{it.line_total.toFixed(2)}</span>
-                        </div>
-                      ))}
-                      <div className="border-t border-forest-900/10 pt-1.5 flex justify-between">
-                        <span>GST + Delivery</span>
-                        <span>₹{(m.orderPreview.tax_amount + m.orderPreview.delivery_fee).toFixed(2)}</span>
-                      </div>
-                    </div>
-                    {m.orderPreview.high_value_confirmation_required && (
-                      <label className="flex items-start gap-2 rounded-xl bg-rose-50 p-2.5 text-xs text-rose-900">
-                        <input
-                          type="checkbox"
-                          checked={highValAck}
-                          onChange={(e) => setHighValAck(e.target.checked)}
-                          className="mt-0.5"
-                        />
-                        <span>
-                          I explicitly confirm placing this high-value order exceeding ₹{m.orderPreview.high_value_threshold}.
-                        </span>
-                      </label>
-                    )}
-                    <button
-                      onClick={() => handleConfirmPreview(m.orderPreview)}
-                      disabled={loading || (m.orderPreview.high_value_confirmation_required && !highValAck)}
-                      className="btn-primary w-full"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Confirm &amp; Place Order (₹{m.orderPreview.total_amount.toFixed(2)})
-                    </button>
-                  </div>
-                )}
-
-                {m.order && (
-                  <button
-                    onClick={onGoToOrders}
-                    className="inline-flex items-center gap-2 rounded-full bg-emerald-100 px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 transition"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Track Order {m.order.id} ({m.order.status.replace(/_/g, ' ')}) →
-                  </button>
-                )}
               </div>
+            );
+          })}
 
-              {m.role === 'user' && (
-                <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cream-200 text-forest-800">
-                  <User className="h-4 w-4" />
-                </div>
-              )}
-            </div>
-          ))}
-
-          {loading && liveTrace.length > 0 && (
+          {SHOW_DEV_TRACE && loading && liveTrace.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pl-10">
               {liveTrace.map((step, i) => (
                 <span key={i} className="inline-flex items-center gap-1 rounded-full bg-forest-800/10 px-2.5 py-0.5 text-[10px] font-medium text-forest-800">
@@ -573,35 +1292,111 @@ export default function ChatView({
           <div ref={endRef} />
         </div>
 
-        {/* Input Composer */}
+        {/* Input Composer (fixed at bottom inside panel, solid white bg, subtle top border, multiline) */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             sendMessage(input);
           }}
-          className="border-t border-forest-900/10 bg-cream-50/90 p-3 sm:p-4 space-y-1.5"
+          className="shrink-0 border-t border-forest-900/10 bg-white px-3.5 py-2.5 space-y-2"
         >
-          {voiceNote && <div className="px-2 text-[11px] font-medium text-forest-800">{voiceNote}</div>}
-          <div className="flex gap-2">
+          {/* Voice status / transcription metadata */}
+          {recording && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900">
+              <div className="flex items-center gap-2 font-semibold">
+                <span className="h-2.5 w-2.5 rounded-full bg-rose-600 animate-pulse" />
+                Recording… {formatDuration(recordingSeconds)}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={cancelVoiceRecording}
+                  className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-forest-900 border border-forest-900/15 hover:bg-cream-200"
+                >
+                  <X className="h-3 w-3" /> Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={stopVoiceRecording}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" /> Stop &amp; Transcribe
+                </button>
+              </div>
+            </div>
+          )}
+
+          {transcribing && (
+            <div className="flex items-center gap-2 rounded-2xl bg-forest-800/10 px-3.5 py-2 text-xs font-medium text-forest-900">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {voiceNote || 'Transcribing your voice…'}
+            </div>
+          )}
+
+          {!recording && !transcribing && (voiceNote || transcriptMeta) && (
+            <div className="flex flex-wrap items-center gap-2 px-2 text-[11px] font-medium text-forest-800">
+              {transcriptMeta && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-limeaccent-400/35 px-2.5 py-0.5 text-[10px] font-semibold text-forest-950">
+                  <Mic className="h-2.5 w-2.5" />
+                  {transcriptMeta.provider} • {langLabel(transcriptMeta.detectedLanguage)}
+                </span>
+              )}
+              {voiceNote && <span>{voiceNote}</span>}
+            </div>
+          )}
+
+          {voiceError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                {voiceError}
+              </span>
+              {(window.SpeechRecognition || window.webkitSpeechRecognition) && !recording && (
+                <button
+                  type="button"
+                  onClick={startBrowserSpeechFallback}
+                  className="font-semibold underline hover:text-forest-950"
+                >
+                  Try browser mic
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-end gap-2">
             <button
               type="button"
-              onClick={toggleVoiceInput}
-              title={listening ? 'Stop listening' : 'Speak in selected language'}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition ${
-                listening
+              onClick={recording ? stopVoiceRecording : startVoiceRecording}
+              disabled={transcribing || loading}
+              title={recording ? 'Stop recording & transcribe' : 'Record voice message (auto-detect language)'}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition disabled:opacity-50 ${
+                recording
                   ? 'animate-pulse bg-rose-600 border-rose-600 text-white'
-                  : 'bg-white border-forest-900/15 text-forest-800 hover:bg-limeaccent-400/25'
+                  : 'bg-cream-50 border-forest-900/15 text-forest-800 hover:bg-limeaccent-400/25'
               }`}
             >
-              {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              {recording ? <Square className="h-3.5 w-3.5 fill-current" /> : <Mic className="h-4 w-4" />}
             </button>
-            <input
+            <textarea
+              ref={inputRef}
+              rows={1}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask in English, Tamil, Tanglish, Hindi, or Hinglish…"
-              className="flex-1 rounded-full border border-forest-900/15 bg-white px-4 py-2.5 text-sm text-forest-950 outline-none focus:border-forest-800 focus:ring-2 focus:ring-limeaccent-400/50"
+              onChange={(e) => {
+                setInput(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 96)}px`;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  sendMessage(input);
+                  e.currentTarget.style.height = 'auto';
+                }
+              }}
+              placeholder="Ask in any language — English, Tamil, Malayalam, Hindi, Kannada, French, Italian…"
+              className="flex-1 min-h-[40px] max-h-24 resize-none rounded-2xl border border-forest-900/15 bg-cream-50/70 px-4 py-2 text-sm leading-snug text-forest-950 outline-none focus:border-forest-800 focus:bg-white focus:ring-2 focus:ring-limeaccent-400/50"
             />
-            <button type="submit" disabled={loading || !input.trim()} className="btn-primary px-5">
+            <button type="submit" disabled={loading || transcribing || !input.trim()} className="btn-primary h-10 shrink-0 px-4 sm:px-5">
               <Send className="h-4 w-4" />
               <span className="hidden sm:inline">Send</span>
             </button>
@@ -609,10 +1404,10 @@ export default function ChatView({
         </form>
       </div>
 
-      {/* Live Cart Panel + Suggested Prompts */}
-      <div className="lg:col-span-4 space-y-4">
-        <div className="glass-panel rounded-3xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
+      {/* Right Sidebar: Live Cart Panel (scrolls ONLY inside items list) */}
+      <div className="lg:col-span-4 lg:h-full lg:min-h-0 flex flex-col">
+        <div className="glass-panel rounded-3xl p-4 flex flex-col lg:h-full lg:min-h-0 overflow-hidden gap-2.5">
+          <div className="shrink-0 flex items-center justify-between">
             <h3 className="font-display text-base font-bold text-forest-950 flex items-center gap-2">
               <ShoppingBag className="h-4 w-4 text-forest-800" /> Live Cart Panel
             </h3>
@@ -620,19 +1415,30 @@ export default function ChatView({
               {cart?.item_count || 0} item(s)
             </span>
           </div>
-          <div className="rounded-xl bg-cream-100 px-3 py-1.5 text-[11px] text-forest-900">
+          <div className="shrink-0 rounded-xl bg-cream-100 px-3 py-1.5 text-[11px] text-forest-900 truncate">
             <span className="font-semibold">Customer:</span> {cart?.customer_name || user?.name || 'Guest'} • {user?.city}
           </div>
           {cart?.items?.length ? (
-            <div className="space-y-2.5 text-xs">
-              <p className="font-semibold text-forest-800">{cart.restaurant_name}</p>
+            <div className="flex flex-col flex-1 min-h-0 gap-2.5 text-xs">
+              <p className="shrink-0 font-semibold text-forest-800 truncate">{cart.restaurant_name}</p>
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
               {cart.items.map((item) => (
-                <div key={item.dish_id} className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-2.5 py-2 border border-forest-900/5">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-forest-950 truncate">{item.dish_name}</div>
-                    <div className="text-[10px] text-forest-800/65">₹{item.unit_price.toFixed(0)} each</div>
+                <div
+                  key={item.dish_id}
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-white/85 px-2.5 py-1.5 border border-forest-900/5"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <DishImage
+                      src={item.image_url}
+                      alt={item.dish_name}
+                      className="h-9 w-9 shrink-0 rounded-xl border border-forest-900/10"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-forest-950 truncate">{item.dish_name}</div>
+                      <div className="text-[10px] text-forest-800/65">₹{item.unit_price.toFixed(0)} each</div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       onClick={() =>
                         item.quantity <= 1
@@ -653,49 +1459,36 @@ export default function ChatView({
                   </div>
                 </div>
               ))}
-              <div className="space-y-1 border-t border-forest-900/10 pt-2 text-[11px] text-forest-800/80">
+              </div>
+              <div className="shrink-0 space-y-1.5 border-t border-forest-900/10 pt-2 text-[11px] text-forest-800/80">
                 <div className="flex justify-between"><span>Subtotal</span><span>₹{cart.subtotal.toFixed(2)}</span></div>
-                <div className="flex justify-between"><span>GST + Delivery</span><span>₹{(cart.tax_amount + cart.delivery_fee).toFixed(2)}</span></div>
-              </div>
-              <div className="flex justify-between font-bold text-forest-950 text-sm">
-                <span>Est. Total</span>
-                <span>₹{cart.total_amount.toFixed(2)}</span>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleCartInlineMutate({ action: 'clear' })}
-                  className="btn-ghost text-xs py-2 px-3"
-                >
-                  Clear
-                </button>
-                <button
-                  onClick={() => sendMessage('Preview my order')}
-                  className="btn-accent flex-1 text-xs py-2"
-                >
-                  Preview Order
-                </button>
+                <div className="flex justify-between"><span>GST (5%)</span><span>₹{cart.tax_amount.toFixed(2)}</span></div>
+                <div className="flex justify-between"><span>Delivery Fee</span><span>{cart.delivery_fee === 0 ? 'FREE' : `₹${cart.delivery_fee.toFixed(2)}`}</span></div>
+                <div className="flex justify-between font-bold text-forest-950 text-sm pt-0.5">
+                  <span>Est. Total</span>
+                  <span>₹{cart.total_amount.toFixed(2)}</span>
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    onClick={() => handleCartInlineMutate({ action: 'clear' })}
+                    className="btn-ghost text-xs py-1.5 px-3"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    onClick={() => sendMessage('Preview my order')}
+                    className="btn-accent flex-1 text-xs py-1.5"
+                  >
+                    Preview Order
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-forest-800/70">
-              Your cart is empty. Ask Genie in any language or click <strong>Add</strong> on a dish card.
+            <p className="text-xs text-forest-800/70 leading-relaxed">
+              Your cart is empty. Ask Genie in any language or click <strong>Add to Cart</strong> on a dish card.
             </p>
           )}
-        </div>
-
-        <div className="glass-panel rounded-3xl p-5 space-y-2.5">
-          <h3 className="font-display text-base font-bold text-forest-950">Try Multilingual &amp; Multi-Turn</h3>
-          <div className="flex flex-col gap-1.5">
-            {QUICK_PROMPTS.map((p) => (
-              <button
-                key={p}
-                onClick={() => sendMessage(p)}
-                className="rounded-2xl border border-forest-900/10 bg-white/80 px-3 py-1.5 text-left text-xs font-medium text-forest-900 transition hover:bg-limeaccent-400/20 hover:border-forest-800/25"
-              >
-                {p}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
     </div>

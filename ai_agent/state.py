@@ -14,27 +14,37 @@ class AgentState(TypedDict, total=False):
     detected_language: str
     user_profile: dict[str, Any]
     history: list[dict[str, Any]]
-    memory: dict[str, Any]  # last_recommendations, last_dish_id, shown_dish_ids, last_language, pending_confirmation_id
+    memory: dict[str, Any]
     confirm_order: bool
     high_value_confirmed: bool
     confirmation_token: str | None
+    force_provider: str | None
 
-    # Extracted understanding
+    # Extracted understanding & context
     intent: str
     entities: dict[str, Any]
+    active_context: dict[str, Any]
     requires_clarification: bool
     requires_confirmation: bool
     safety_flags: list[str]
     clarification_question: str | None
 
-    # Tool outputs (strictly from real MCP tools)
+    # Tool outputs (strictly verified against SQLite)
     tool_calls: list[dict[str, Any]]
     restaurants: list[dict[str, Any]]
     recommendations: list[dict[str, Any]]
     cart: dict[str, Any] | None
     order_preview: dict[str, Any] | None
     order: dict[str, Any] | None
+    weather: dict[str, Any] | None
 
-    # Final output
+    # Execution trace & final output
     reply: str
     llm_mode: str
+    trace: dict[str, Any]
+    started_at: float
+    llm_intent_meta: dict[str, Any]
+    navigate_to: str | None
+    navigate_section: str | None
+    scope_blocked: bool
+    scope_reason: str | None

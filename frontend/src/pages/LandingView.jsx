@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import RestaurantArt from '../components/RestaurantArt';
+import DishCard from '../components/DishCard';
 
 const SUGGESTED_STARTERS = [
   'Order something spicy under 300 without peanuts',
@@ -18,7 +19,19 @@ const SUGGESTED_STARTERS = [
   'Show dishes below ₹200',
 ];
 
-export default function LandingView({ stats, featuredRestaurants, onStartChat, onExplore, onOpenMenu }) {
+export default function LandingView({
+  stats,
+  featuredRestaurants,
+  featuredDishes = [],
+  onStartChat,
+  onExplore,
+  onOpenMenu,
+  onAddToCart,
+  onOpenDish,
+  repeatIds,
+  repeatBusyId,
+  onToggleRepeat,
+}) {
   return (
     <div className="space-y-12 pb-12">
       {/* Hero Section */}
@@ -173,7 +186,14 @@ export default function LandingView({ stats, featuredRestaurants, onStartChat, o
                 onClick={() => onOpenMenu(r.id)}
                 className="glass-panel group rounded-3xl p-3 text-left transition hover:-translate-y-1 hover:shadow-lift"
               >
-                <RestaurantArt cuisine={r.cuisine} label={`${r.city} • ${r.open_hours}`} className="h-28" />
+                <RestaurantArt
+                  cuisine={r.cuisine}
+                  label={`${r.city} • ${r.open_hours}`}
+                  imageUrl={r.image_url}
+                  restaurantId={r.id}
+                  alt={r.name}
+                  className="h-32"
+                />
                 <div className="p-2 pt-3">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="font-semibold text-forest-950 truncate">{r.name}</h4>
@@ -186,6 +206,33 @@ export default function LandingView({ stats, featuredRestaurants, onStartChat, o
                   </p>
                 </div>
               </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {/* Featured Dishes */}
+      {featuredDishes?.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-end justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-forest-950">Popular Dishes</h2>
+              <p className="text-sm text-forest-800/70">Handpicked favorites ready to add to your cart</p>
+            </div>
+            <button onClick={onExplore} className="btn-ghost text-xs">
+              Browse menus <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {featuredDishes.slice(0, 6).map((dish) => (
+              <DishCard
+                key={dish.id}
+                dish={dish}
+                onAddToCart={onAddToCart}
+                onOpenDish={onOpenDish}
+                isRepeatSaved={repeatIds?.has(dish.id)}
+                repeatBusy={repeatBusyId === dish.id}
+                onToggleRepeat={onToggleRepeat}
+              />
             ))}
           </div>
         </section>

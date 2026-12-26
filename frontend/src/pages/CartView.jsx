@@ -9,11 +9,14 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import DishImage from '../components/DishImage';
+import { AllergenStatusBadge, CrossContactBadge } from '../components/AllergenBadge';
 
 export default function CartView({ cart, user, onMutateCart, onClearCart, onPreviewOrder, onExplore }) {
   const customerName = cart?.customer_name || user?.name || 'Guest Customer';
   const customerCity = cart?.customer_city || user?.city || '';
   const deliveryAddress = cart?.delivery_address || user?.address || '';
+  const hasBlockedAllergen = Boolean(cart?.items?.some((it) => it.safety_blocked || it.safety_status === 'conflict'));
 
   if (!cart?.items?.length) {
     return (
@@ -79,14 +82,43 @@ export default function CartView({ cart, user, onMutateCart, onClearCart, onPrev
               key={item.id}
               className="glass-panel rounded-3xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
             >
-              <div>
-                <h3 className="font-semibold text-forest-950">{item.dish_name}</h3>
-                <p className="text-xs text-forest-800/70">
-                  ₹{item.unit_price.toFixed(2)} each{item.restaurant_name ? ` • ${item.restaurant_name}` : ''} • {item.veg_type} • ID: {item.dish_id}
-                </p>
-                {item.allergen_status === 'unknown' && (
-                  <p className="mt-1 text-[11px] text-amber-700">Allergens: Unknown (cross-contamination possible)</p>
-                )}
+              <div className="flex items-center gap-3.5 min-w-0">
+                <DishImage
+                  src={item.image_url}
+                  alt={item.dish_name}
+                  className="h-16 w-16 shrink-0 rounded-2xl border border-forest-900/10"
+                />
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-forest-950 truncate">{item.dish_name}</h3>
+                  <p className="text-xs text-forest-800/70">
+                    ₹{item.unit_price.toFixed(2)} each{item.restaurant_name ? ` • ${item.restaurant_name}` : ''}{item.restaurant_cuisine ? ` • ${item.restaurant_cuisine}` : ''} • {item.veg_type} • ID: {item.dish_id}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <AllergenStatusBadge
+                      status={item.safety_status}
+                      label={item.safety_label}
+                      allergens={item.allergens}
+                    />
+                  </div>
+                  <CrossContactBadge
+                    status={item.cross_contact_status}
+                    info={item.cross_contact_info}
+                    className="mt-1.5"
+                  />
+                  {item.safety_warning && (
+                    <p
+                      className={`mt-1 text-[11px] ${
+                        item.safety_status === 'conflict'
+                          ? 'text-rose-800 font-semibold'
+                          : item.safety_status === 'unknown'
+                          ? 'text-amber-800'
+                          : 'text-forest-800/80'
+                      }`}
+                    >
+                      {item.safety_warning}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-4">
@@ -145,10 +177,10 @@ export default function CartView({ cart, user, onMutateCart, onClearCart, onPrev
 
           <button
             onClick={onPreviewOrder}
-            disabled={cart.restaurant_is_open === false}
-            className="btn-accent w-full py-3"
+            disabled={cart.restaurant_is_open === false || hasBlockedAllergen}
+            className="btn-accent w-full py-3 disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            Preview &amp; Confirm Order <ArrowRight className="h-4 w-4" />
+            {hasBlockedAllergen ? 'Resolve Allergen Block First' : <>Preview &amp; Confirm Order <ArrowRight className="h-4 w-4" /></>}
           </button>
           <p className="text-[11px] text-center text-forest-800/65">
             Free delivery on orders above ₹500. Explicit confirmation required before charging.

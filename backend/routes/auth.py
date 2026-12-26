@@ -6,19 +6,25 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from backend.config import APP_ENV, DEMO_USER_EMAIL, DEMO_USER_PASSWORD
 from backend.database import get_db
 from backend.models import User
 from backend.schemas import (
     AuthResponse,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
     UserLoginRequest,
     UserProfileResponse,
     UserRegisterRequest,
     UserUpdateRequest,
 )
 from backend.services.auth_service import (
+    create_password_reset_code,
     get_current_user,
     login_user,
+    logout_user,
     register_user,
+    reset_password_with_code,
     user_to_profile_dict,
 )
 from backend.services.safety import CITY_COORDS, normalize_allergens
@@ -33,6 +39,7 @@ def register(payload: UserRegisterRequest, db: Session = Depends(get_db)):
             db,
             email=payload.email,
             name=payload.name,
+            phone=payload.phone,
             password=payload.password,
             city=payload.city,
             address=payload.address,
@@ -43,7 +50,8 @@ def register(payload: UserRegisterRequest, db: Session = Depends(get_db)):
         )
         return {"token": token, "user": user_to_profile_dict(user)}
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        code = status.HTTP_409_CONFLICT if "exists" in str(exc).lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -53,6 +61,38 @@ def login(payload: UserLoginRequest, db: Session = Depends(get_db)):
         return {"token": token, "user": user_to_profile_dict(user)}
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+
+@router.get("/demo-credentials")
+def get_demo_credentials():
+    """Return configured demo account credentials ONLY in development/demo mode."""
+    if APP_ENV.strip().lower() not in {"development", "dev", "demo", "local"}:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "email": DEMO_USER_EMAIL,
+        "password": DEMO_USER_PASSWORD,
+    }
+
+
+@router.post("/logout")
+def logout(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    logout_user(db, current_user)
+    return {"ok": True, "message": "You have been logged out successfully."}
+
+
+@router.post("/forgot-password")
+def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    return create_password_reset_code(db, payload.email)
+
+
+@router.post("/reset-password")
+def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    try:
+        reset_password_with_code(db, payload.email, payload.code, payload.new_password)
+        return {"ok": True, "message": "Your password has been reset successfully. Please log in with your new password."}
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/me", response_model=UserProfileResponse)
@@ -70,13 +110,15 @@ def update_me(
         current_user.name = payload.name.strip()
     if payload.city is not None:
         current_user.city = payload.city.strip()
-        lat, lng = CITY_COORDS.get(current_user.city, (current_user.lat, current_user.lng))
-        current_user.lat = lat
-        current_user.lng = lng
+    if payload.lat is not None and payload.lng is not None:
+        current_user.lat = float(payload.lat)
+        current_user.lng = float(payload.lng)
     if payload.address is not None:
         current_user.address = payload.address.strip()
     if payload.diet is not None:
         current_user.diet = payload.diet
+    if payload.diet_is_strict is not None:
+        current_user.diet_is_strict = bool(payload.diet_is_strict)
     if payload.allergens is not None:
         current_user.allergens_json = json.dumps(normalize_allergens(payload.allergens))
     if payload.default_budget is not None:
