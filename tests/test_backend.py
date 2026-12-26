@@ -38,14 +38,15 @@ def test_health_and_dataset_stats(client: TestClient):
 
 
 def test_restaurant_search_and_menu_r001(client: TestClient):
-    res = client.get("/api/restaurants", params={"city": "Bengaluru", "only_open": True})
+    headers, _ = _register_unique_user(client)
+    res = client.get("/api/restaurants", params={"city": "Bengaluru", "only_open": True}, headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert len(data) > 0
     assert all(r["is_open"] for r in data)
     assert all(r["city"] == "Bengaluru" for r in data)
 
-    menu = client.get("/api/restaurants/R001/menu")
+    menu = client.get("/api/restaurants/R001/menu", headers=headers)
     assert menu.status_code == 200
     mdata = menu.json()
     assert mdata["restaurant"]["id"] == "R001"

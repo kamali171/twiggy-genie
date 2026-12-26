@@ -28,7 +28,7 @@ def _new_user(client: TestClient, diet: str = "veg", allergens: list[str] | None
 def test_closed_restaurant_rejects_cart_addition(client: TestClient):
     # R013 is closed in the dataset; find one of its dishes
     headers = _new_user(client)
-    menu = client.get("/api/restaurants/R013/menu")
+    menu = client.get("/api/restaurants/R013/menu", headers=headers)
     assert menu.status_code == 200
     assert menu.json()["restaurant"]["is_open"] is False
     dish_id = menu.json()["dishes"][0]["id"]
@@ -79,10 +79,14 @@ def test_high_value_order_requires_explicit_high_value_confirmation(client: Test
 
 
 def test_diet_and_allergen_filtering(client: TestClient):
-    recs = client.get(
+    headers = _new_user(client)
+    res = client.get(
         "/api/recommendations",
         params={"city": "Mumbai", "diet": "jain", "exclude_allergens": "gluten,dairy", "limit": 15},
-    ).json()
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    recs = res.json()
     for d in recs["recommendations"]:
         assert d["veg_type"] == "veg"
         assert d["jain_friendly"] is True
@@ -114,15 +118,42 @@ def test_eval_token_contract_and_order_lifecycle(client: TestClient):
     unauth = client.post("/mcp/", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert unauth.status_code == 401
 
-    # Add D0001 -> preview -> place -> advance lifecycle PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
-    client.post("/api/cart", json={"action": "add", "dish_id": "D0001", "quantity": 1}, headers=headers)
-    prev = client.post("/api/orders/preview", json={}, headers=headers).json()
+    # Pick an open-restaurant veg dish with listed allergens excluding peanut
+    # (preserves strict blocking of unknown-allergen dishes like D0001)
+    from sqlalchemy import select
+    from backend.database import session_scope
+    from backend.models import Dish, Restaurant
+
+    with session_scope() as db:
+        safe_dish = db.scalar(
+            select(Dish)
+            .join(Restaurant)
+            .where(
+                Restaurant.is_open.is_(True),
+                Dish.veg_type == "veg",
+                Dish.allergen_status == "listed",
+                ~Dish.allergens_json.like("%peanut%"),
+            )
+            .order_by(Dish.price.asc())
+            .limit(1)
+        )
+        assert safe_dish is not None
+        safe_dish_id = safe_dish.id
+
+    # Add safe dish -> preview -> place -> advance lifecycle PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
+    add_res = client.post("/api/cart", json={"action": "add", "dish_id": safe_dish_id, "quantity": 1}, headers=headers)
+    assert add_res.status_code == 200, add_res.text
+    prev_res = client.post("/api/orders/preview", json={}, headers=headers)
+    assert prev_res.status_code == 200, prev_res.text
+    prev = prev_res.json()
     assert prev["confirmation_id"] == prev["confirmation_token"]
-    order = client.post(
+    order_res = client.post(
         "/api/orders",
         json={"confirmed": True, "confirmation_id": prev["confirmation_id"]},
         headers=headers,
-    ).json()
+    )
+    assert order_res.status_code == 201, order_res.text
+    order = order_res.json()
     statuses = [order["status"]]
     for _ in range(4):
         adv = client.post(f"/api/orders/{order['id']}/advance", headers=headers)

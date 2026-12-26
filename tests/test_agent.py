@@ -97,7 +97,6 @@ def test_evaluate_all_40_intents(client: TestClient):
             headers=headers,
             json={
                 "message": item["text"],
-                "session_id": f"eval-intent-{item['id']}-{uuid.uuid4().hex[:6]}",
                 "override_profile": item["profile"],
             },
         )

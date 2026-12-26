@@ -231,7 +231,7 @@ def is_in_website_scope(
         if re.fullmatch(
             r"\s*(yes|no|yeah|nope|sure|go ahead|there|here|only veg|only vegetarian|veg only|"
             r"non-?veg only|make it (two|three|four|2|3|4)|double it|one more|first|second|third|"
-            r"1st|2nd|3rd|option \d+|under \d+|below \d+|more|less|next|something else|"
+            r"1st|2nd|3rd|option \d+|under \d+|below \d+|more|less|next|something else|something nice|"
             r"show more|how many\??|how much\??|total\??)\s*[!.?]*\s*",
             low,
         ):
