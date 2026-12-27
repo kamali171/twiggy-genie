@@ -82,6 +82,7 @@ _INTENT_TO_CAPABILITY: dict[str, CapabilityName] = {
     "group_order_status": "group_food_share",
     "get_group_invitation": "group_food_share",
     "get_group_details": "group_food_share",
+    "create_group_prompt": "group_food_share",
     # Cart & Orders
     "view_cart": "cart_order",
     "add_to_cart": "cart_order",

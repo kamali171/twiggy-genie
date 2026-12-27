@@ -96,30 +96,185 @@ function ttsLangCode(code) {
   return code;
 }
 
+function renderInlineFormatting(text) {
+  const parts = (text || '').split(/(\*\*.*?\*\*|`.*?`|\*.*?\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-semibold">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={idx} className="rounded bg-forest-900/10 px-1.5 py-0.5 text-[11px] font-mono">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx} className="italic opacity-90">{part.slice(1, -1)}</em>;
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 function renderBoldText(text) {
-  return (text || '').split('\n').map((line, i) => {
-    const parts = line.split(/(\*\*.*?\*\*|`.*?`|\*.*?\*)/g);
-    return (
-      <p key={i} className={i > 0 ? 'mt-1.5' : ''}>
-        {parts.map((part, idx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={idx} className="font-semibold">{part.slice(2, -2)}</strong>;
-          }
-          if (part.startsWith('`') && part.endsWith('`')) {
-            return (
-              <code key={idx} className="rounded bg-forest-900/10 px-1.5 py-0.5 text-[11px] font-mono">
-                {part.slice(1, -1)}
-              </code>
-            );
-          }
-          if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-            return <em key={idx} className="italic opacity-90">{part.slice(1, -1)}</em>;
-          }
-          return <span key={idx}>{part}</span>;
-        })}
+  const raw = text || '';
+  const blocks = [];
+  const lines = raw.split('\n');
+  let i = 0;
+  let k = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    // 1. Fenced code block (```lang ... ```)
+    if (line.trim().startsWith('```')) {
+      const lang = line.trim().slice(3).trim();
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push(
+        <div key={`code_${k++}`} className="my-2 overflow-hidden rounded-xl border border-forest-900/15 bg-forest-950 text-cream-50">
+          {lang && (
+            <div className="border-b border-white/10 px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-limeaccent-300/90">
+              {lang}
+            </div>
+          )}
+          <pre className="overflow-x-auto px-3 py-2.5 text-[11.5px] leading-relaxed font-mono">
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        </div>
+      );
+      continue;
+    }
+
+    // 2. Markdown table (| col | col | followed by | --- | --- |)
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|\-]+\|?$/.test(lines[i + 1].trim()) &&
+      lines[i + 1].includes('-')
+    ) {
+      const parseRow = (r) =>
+        r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      const headers = parseRow(line);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        rows.push(parseRow(lines[i]));
+        i += 1;
+      }
+      blocks.push(
+        <div key={`tbl_${k++}`} className="my-2 overflow-x-auto rounded-xl border border-forest-900/12">
+          <table className="min-w-full border-collapse text-left text-xs">
+            <thead className="bg-cream-100 text-forest-950">
+              <tr>
+                {headers.map((h, hi) => (
+                  <th key={hi} className="border-b border-forest-900/10 px-2.5 py-1.5 font-semibold whitespace-nowrap">
+                    {renderInlineFormatting(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, ri) => (
+                <tr key={ri} className={ri % 2 === 1 ? 'bg-cream-50/60' : 'bg-white'}>
+                  {headers.map((_, ci) => (
+                    <td key={ci} className="border-b border-forest-900/5 px-2.5 py-1.5 text-forest-900">
+                      {renderInlineFormatting(row[ci] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    // 3. Heading (#, ##, ###)
+    const hMatch = line.match(/^(#{1,3})\s+(.*)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      const cls =
+        lvl === 1 ? 'text-base font-bold mt-2 mb-1' : lvl === 2 ? 'text-sm font-bold mt-2 mb-0.5' : 'text-xs font-bold uppercase tracking-wide mt-2 mb-0.5 text-forest-800';
+      blocks.push(
+        <div key={`h_${k++}`} className={cls}>
+          {renderInlineFormatting(hMatch[2])}
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // 4. Unordered list block (- item / * item)
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`ul_${k++}`} className="my-1.5 list-disc pl-5 space-y-0.5">
+          {items.map((it, idx) => (
+            <li key={idx}>{renderInlineFormatting(it)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    // 5. Ordered list block (1. item)
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`ol_${k++}`} className="my-1.5 list-decimal pl-5 space-y-0.5">
+          {items.map((it, idx) => (
+            <li key={idx}>{renderInlineFormatting(it)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    // 6. Blank line spacer
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // 7. Standard paragraph
+    blocks.push(
+      <p key={`p_${k++}`} className={blocks.length > 0 ? 'mt-1.5' : ''}>
+        {renderInlineFormatting(line)}
       </p>
     );
-  });
+    i += 1;
+  }
+  return blocks;
+}
+
+function responseModeBadge(m) {
+  if (!m || m.role !== 'assistant' || m.isGreeting || m.isError || m.streaming) return null;
+  const mode = (m.llmMode || '').toLowerCase();
+  if (mode.startsWith('groq:') || mode.startsWith('gemini:')) {
+    const label = mode.startsWith('groq:') ? 'AI • Groq' : 'AI • Gemini';
+    return { label, cls: 'bg-emerald-100/80 text-emerald-800 border-emerald-200' };
+  }
+  if (mode === 'mcp_direct' || mode === 'live_introspection') {
+    return { label: 'Verified Live Data', cls: 'bg-limeaccent-400/25 text-forest-900 border-limeaccent-500/35' };
+  }
+  if (mode === 'deterministic_fallback') {
+    return { label: 'Offline Fallback', cls: 'bg-amber-100/80 text-amber-900 border-amber-200' };
+  }
+  return null;
 }
 
 function RestaurantsPagedGrid({ restaurants, onOpenMenu }) {
@@ -981,6 +1136,16 @@ export default function ChatView({
                             <Loader2 className="h-3.5 w-3.5 animate-spin" /> {m.statusMessage || 'Thinking…'}
                           </span>
                         )}
+                        {(() => {
+                          const badge = responseModeBadge(m);
+                          return badge ? (
+                            <div className="mt-2 flex items-center gap-1.5 border-t border-forest-900/5 pt-1.5">
+                              <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[9px] font-semibold tracking-wide ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            </div>
+                          ) : null;
+                        })()}
                       </div>
 
                       {/* Message Hover / Focus Action Toolbar (accessible on mobile without overlapping text) */}

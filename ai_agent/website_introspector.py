@@ -59,6 +59,7 @@ _FEATURE_DESCRIPTIONS = {
     "MenuView": ("Restaurant Menu", "Restaurant-specific menu page with food search, filters, opening hours, ratings, and allergen status."),
     "RecommendationsView": ("For You", "Personalized dish recommendations ranked by saved diet, budget, spice preference, and strict allergen safety."),
     "RepeatFoodsPage": ("Repeat Foods", "Personal saved food collection organized into Veg, Non-Veg, Sweet, Favourites, Morning, Afternoon, Evening, Night, and Uncategorized with live price/availability/allergen re-checks."),
+    "GroupFoodSharePage": ("Group Food Share", "Collaborative group food ordering for one restaurant with 80-bit hashed invite codes, QR sharing, strict per-participant ownership, exact Decimal cost splitting (Individual/Equal), Group AI Genie recommendations, and single combined checkout (payment pending)."),
     "CartView": ("Cart", "Active shopping cart with live subtotal, GST (5%), delivery fee, allergen checks, and quantity controls."),
     "OrderConfirmationView": ("Order Confirmation", "Itemized checkout preview with expiring confirmation ID, allergen disclosures, and high-value (>₹2,000) confirmation gate."),
     "OrderTrackingView": ("Track Orders", "Order history and live delivery status timeline (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED / CANCELLED)."),
@@ -245,7 +246,7 @@ def get_live_catalog_analytics(db: Session) -> dict[str, Any]:
     }
 
 
-def get_live_user_snapshot(db: Session, user: User) -> dict[str, Any]:
+def get_live_user_snapshot(db: Session, user: User, include_all_spending: bool = False) -> dict[str, Any]:
     """Build strictly isolated, non-sensitive live snapshot for the authenticated customer."""
     prof = user_to_profile_dict(user)
     addr_count = int(db.scalar(select(func.count(UserAddress.id)).where(UserAddress.user_id == user.id)) or 0)
@@ -259,9 +260,18 @@ def get_live_user_snapshot(db: Session, user: User) -> dict[str, Any]:
         status_counts[st] = status_counts.get(st, 0) + 1
 
     month_spend = ss.get_spending_summary(db, user, "month")
-    week_spend = ss.get_spending_summary(db, user, "week")
-    day_spend = ss.get_spending_summary(db, user, "day")
-    year_spend = ss.get_spending_summary(db, user, "year")
+    if include_all_spending:
+        week_spend = ss.get_spending_summary(db, user, "week")
+        day_spend = ss.get_spending_summary(db, user, "day")
+        year_spend = ss.get_spending_summary(db, user, "year")
+        spending_dict = {
+            "day_net": day_spend["summary"]["net_spent"],
+            "week_net": week_spend["summary"]["net_spent"],
+            "month_net": month_spend["summary"]["net_spent"],
+            "year_net": year_spend["summary"]["net_spent"],
+        }
+    else:
+        spending_dict = {"month_net": month_spend["summary"]["net_spent"]}
 
     return {
         "profile": {
@@ -304,12 +314,7 @@ def get_live_user_snapshot(db: Session, user: User) -> dict[str, Any]:
                 for o in orders[:20]
             ],
         },
-        "spending": {
-            "day_net": day_spend["summary"]["net_spent"],
-            "week_net": week_spend["summary"]["net_spent"],
-            "month_net": month_spend["summary"]["net_spent"],
-            "year_net": year_spend["summary"]["net_spent"],
-        },
+        "spending": spending_dict,
     }
 
 
@@ -321,7 +326,7 @@ def _build_unsupported_feature_check(low: str, caps: dict[str, Any]) -> str | No
         (("drone delivery", "drone"), "Drone delivery"),
         (("video call", "live video", "video chat"), "Live video chat with restaurants/drivers"),
         (("loyalty points", "reward points", "coins wallet", "gift card"), "Loyalty points / gift cards"),
-        (("split bill", "split payment", "group payment"), "Bill splitting / multi-payer checkout"),
+        (("multi-payer", "separate card payments", "individual online payments"), "Multi-payer external online payment checkout (Group Food Share supports Individual and Equal cost splitting calculations, with payment marked PENDING until a gateway is connected)"),
         (("subscription", "pro membership", "gold membership", "free delivery pass"), "Paid membership / subscription passes"),
         (("dark mode",), "Dark mode theme toggle"),
     )
@@ -343,6 +348,7 @@ def _synthesize_deterministic_answer(
     db: Session,
     user: User,
     memory_topic: str | None = None,
+    rag_hits: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Answer any Twiggy Genie question directly from live introspected capabilities, registry rules, and SQLite facts.
 
@@ -783,7 +789,37 @@ def _synthesize_deterministic_answer(
         )
         return {"reply": "\n".join(lines), "active_topic": active_topic}
 
-    # 11. Honest contextual website summary fallback
+    # 11. RAG-grounded fallback (answers Tamil/Tanglish/Hindi/English questions directly from the
+    # highest-ranked retrieved knowledge chunk instead of dumping a generic overview!)
+    top_hits = [h for h in (rag_hits or []) if float(h.get("score") or 0) >= 0.40]
+    if top_hits:
+        best = top_hits[0]
+        body = (best.get("content") or best.get("snippet") or "").strip()
+        heading = (best.get("heading") or "").strip()
+        header = f"**{best.get('title', 'Twiggy Genie Guide')}**" + (f" — *{heading}*" if heading else "")
+        nav_map = {
+            "group_food_share": "groups",
+            "discover": "discover",
+            "cart": "cart",
+            "orders": "orders",
+            "repeat_foods": "repeat",
+            "preferences": "profile",
+            "account": "profile",
+            "security": "profile",
+        }
+        sec_map = {"preferences": "preferences", "account": "account", "security": "security"}
+        mod = best.get("module_name") or ""
+        out_rag: dict[str, Any] = {
+            "reply": f"{header}\n\n{body}",
+            "active_topic": mod or active_topic,
+        }
+        if mod in nav_map:
+            out_rag["navigate_to"] = nav_map[mod]
+        if mod in sec_map:
+            out_rag["navigate_section"] = sec_map[mod]
+        return out_rag
+
+    # 12. Honest contextual website summary fallback
     return {
         "reply": (
             f"Here is the live Twiggy Genie overview for your account:\n"
@@ -804,31 +840,47 @@ def answer_any_website_question(
     state: dict[str, Any],
     event_cb=None,
     force_provider: str | None = None,
+    rag_hits: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Answer ANY Twiggy Genie question using live introspected capabilities + SQLite facts + Gemini/Groq."""
+    """Answer ANY Twiggy Genie question using live introspected capabilities + RAG + SQL facts + Gemini/Groq."""
     # Record transparent MCP tool calls for overview & live analytics
     overview_res = call_mcp(state, "get_website_overview", event_cb)
     analytics_res = call_mcp(state, "get_catalog_analytics", event_cb)
 
     caps = overview_res.get("capabilities") if overview_res.get("ok") else discover_website_capabilities()
     stats = analytics_res.get("analytics") if analytics_res.get("ok") else get_live_catalog_analytics(db)
-    user_snap = get_live_user_snapshot(db, user)
+    raw_low = (raw_text or "").lower()
+    want_all_spend = any(w in raw_low for w in ("spend", "spent", "expense", "week", "year", "today", "daily"))
+    user_snap = get_live_user_snapshot(db, user, include_all_spending=want_all_spend)
 
     # First compute grounded deterministic facts (also used for dish cards, navigation & offline fallback)
     memory_topic = (state.get("memory") or {}).get("active_topic")
-    det_out = _synthesize_deterministic_answer(raw_text, caps, stats, user_snap, db, user, memory_topic=memory_topic)
+    det_out = _synthesize_deterministic_answer(
+        raw_text, caps, stats, user_snap, db, user, memory_topic=memory_topic, rag_hits=rag_hits
+    )
 
     # If unsupported feature or exact delivered-orders list, return exact verified answer directly (never let LLM drop order rows!)
-    raw_low = (raw_text or "").lower()
     if _build_unsupported_feature_check(raw_low, caps) or ("delivered" in raw_low and "order" in raw_low):
-        return det_out
+        return {**det_out, "llm_mode": "live_introspection", "fallback_used": False, "fallback_reason": None}
 
-    # Invoke Gemini / Groq grounded strictly in live discovered capabilities + real SQLite facts
+    # Invoke Gemini / Groq grounded strictly in live discovered capabilities + retrieved RAG docs + real SQL facts
     lang_name = LANGUAGE_NAMES.get(detected_language, detected_language or "English")
+    compact_rag = [
+        {
+            "title": h.get("title"),
+            "module": h.get("module_name"),
+            "heading": h.get("heading"),
+            "version": h.get("version"),
+            "score": h.get("score"),
+            "content": (h.get("content") or h.get("snippet") or "")[:900],
+        }
+        for h in (rag_hits or [])[:3]
+    ]
     compact_context = {
         "features": {k: {"title": v["title"], "where": v["location"], "summary": v["summary"], "rules": v["rules"]} for k, v in FEATURE_REGISTRY.items()},
         "business_rules": get_business_rules(),
         "discovered_pages": [p["name"] for p in caps["pages"]],
+        "retrieved_knowledge_docs": compact_rag,
         "live_catalog": stats,
         "authenticated_user": user_snap,
         "active_topic": det_out.get("active_topic") or memory_topic,
@@ -836,9 +888,9 @@ def answer_any_website_question(
     prompt = (
         f"User question about Twiggy Genie: {raw_text}\n"
         f"Target reply language: {lang_name} ({detected_language})\n\n"
-        f"LIVE VERIFIED TWIGGY GENIE FACTS (ONLY SOURCE OF TRUTH):\n{json.dumps(compact_context, ensure_ascii=False, default=str)[:9500]}\n\n"
+        f"LIVE VERIFIED TWIGGY GENIE FACTS (ONLY SOURCE OF TRUTH):\n{json.dumps(compact_context, ensure_ascii=False, default=str)[:11500]}\n\n"
         "RULES:\n"
-        "- Answer strictly using the live verified Twiggy Genie facts above.\n"
+        "- Answer strictly using the live verified Twiggy Genie facts and retrieved knowledge docs above.\n"
         "- Write in warm, natural customer-friendly language. NEVER mention internal MCP tool names, intent names, database table names, API endpoint paths, or code/debug terms.\n"
         "- Cite exact counts, dish names, restaurant names, prices (₹), GST/delivery math, and user values.\n"
         "- If a feature or data item is NOT present in the live facts above, honestly say it is not currently supported or unavailable.\n"
@@ -857,6 +909,17 @@ def answer_any_website_question(
         out = dict(det_out)
         out["reply"] = llm_res["content"].strip()
         out["llm_mode"] = f"{llm_res['provider']}:{llm_res['model']}"
+        out["fallback_used"] = bool(llm_res.get("fallback_used"))
+        out["fallback_reason"] = llm_res.get("fallback_reason")
+        out["active_provider"] = llm_res.get("provider")
+        out["model"] = llm_res.get("model")
         return out
 
-    return {**det_out, "llm_mode": "live_introspection"}
+    return {
+        **det_out,
+        "llm_mode": "deterministic_fallback" if llm_res.get("llm_invoked") else "live_introspection",
+        "fallback_used": True,
+        "fallback_reason": llm_res.get("fallback_reason") or "provider_unavailable",
+        "active_provider": None,
+        "model": None,
+    }

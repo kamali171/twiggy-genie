@@ -582,7 +582,7 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
         "count_my_groups", "list_active_groups", "list_my_groups",
         "list_group_members", "get_group_contributions", "get_group_cart",
         "group_budget_status", "group_order_status", "get_group_invitation",
-        "get_group_details",
+        "get_group_details", "create_group_prompt",
     }
     should_call_llm = (
         not state.get("confirm_order")
@@ -667,10 +667,15 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
 
     # Guarantee location decoupling AFTER LLM merge: never let LLM silently inject user's city!
     loc_req, explicit_city = detect_explicit_location(raw_text, profile)
-    entities["location_explicitly_requested"] = loc_req
     if loc_req and explicit_city:
+        entities["location_explicitly_requested"] = True
         entities["city"] = explicit_city
+    elif entities.get("location_explicitly_requested") and entities.get("city"):
+        # Preserve explicit session city inherited by multi-turn follow-up refinement
+        loc_req = True
+        explicit_city = entities["city"]
     else:
+        entities["location_explicitly_requested"] = False
         entities.pop("city", None)
 
     # Follow-up context carry-over (preserve active occasion / meal_type / budget / guests / cuisine on refinement turns!)
@@ -722,6 +727,11 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
             entities.get("dish_query")
             if entities.get("dish_query")
             else (memory.get("active_dish_query") if is_followup else None)
+        ),
+        "min_price": (
+            entities.get("min_price")
+            if entities.get("min_price") is not None
+            else (memory.get("min_price") if is_followup else None)
         ),
         "active_exclude_allergens": (
             entities.get("explicit_allergens")
@@ -783,10 +793,14 @@ def _node_safety_gate(state: AgentState) -> dict[str, Any]:
     flags: list[str] = list(state.get("safety_flags") or [])
 
     if intent == "ambiguous":
-        # Let genuine in-scope website questions (e.g., "Can I pay with cryptocurrency?")
-        # fall through to dynamic website introspection instead of asking "what food do you want?"
+        # Let genuine in-scope website questions (English or native Indic scripts)
+        # fall through to RAG + dynamic website introspection instead of asking "what food do you want?"
         is_genuine_q = (
-            ("?" in text or bool(re.match(r"^(can i|do you|does|is there|are there|how|why|what|where|when|which|explain|tell me about)\b", text.strip())))
+            (
+                "?" in text
+                or bool(re.match(r"^(can i|do you|does|is there|are there|how|why|what|where|when|which|explain|tell me about)\b", text.strip()))
+                or bool(re.search(r"[\u0900-\u0dff]", text))
+            )
             and not re.fullmatch(r"\s*(hi|hello|hey|vanakkam|namaste|ok|okay|thanks|thank you)[!.?]*\s*", text.strip())
         )
         if not is_genuine_q:
@@ -1325,12 +1339,15 @@ def _node_execute_tools(state: AgentState, event_cb: Callable[[dict[str, Any]], 
         )
     )
     if is_open_website_q:
+        from ai_agent.knowledge_base import log_unanswered_question, search_website_knowledge
         from ai_agent.website_introspector import answer_any_website_question
+        user_q = state.get("user_message") or ""
         with session_scope() as db:
             from backend.models import User as _User
             u = db.get(_User, user_id)
+            rag_hits = search_website_knowledge(db, query=user_q, top_k=3)
             qa_res = answer_any_website_question(
-                raw_text=state.get("user_message") or "",
+                raw_text=user_q,
                 db=db,
                 user=u,
                 detected_language=lang,
@@ -1338,10 +1355,37 @@ def _node_execute_tools(state: AgentState, event_cb: Callable[[dict[str, Any]], 
                 state=state,
                 event_cb=event_cb,
                 force_provider=state.get("force_provider"),
+                rag_hits=rag_hits,
             )
+            if not rag_hits and any(p in (qa_res.get("reply") or "").lower() for p in ("not currently supported", "don't have", "unavailable", "cannot answer")):
+                log_unanswered_question(
+                    db,
+                    question=user_q,
+                    user_id=user_id,
+                    session_id=state.get("session_id"),
+                    detected_language=lang,
+                    intent="website_qa",
+                    reason="no_rag_hit_or_unsupported",
+                )
         updates["intent"] = "website_qa"
+        updates["capability"] = "website_support"
+        updates["risk_level"] = "READ"
         updates["requires_clarification"] = False
         updates["reply"] = qa_res["reply"]
+        updates["sources"] = [
+            {
+                "doc_id": h["doc_id"],
+                "title": h["title"],
+                "module_name": h["module_name"],
+                "heading": h["heading"],
+                "source_ref": h["source_ref"],
+                "version": h["version"],
+                "score": h["score"],
+                "snippet": h["snippet"],
+                "retrieval_mode": h["retrieval_mode"],
+            }
+            for h in rag_hits
+        ]
         if qa_res.get("recommendations"):
             updates["recommendations"] = qa_res["recommendations"]
         if qa_res.get("navigate_to"):
@@ -1506,7 +1550,7 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "count_my_groups", "list_active_groups", "list_my_groups",
         "list_group_members", "get_group_contributions", "get_group_cart",
         "group_budget_status", "group_order_status", "get_group_invitation",
-        "get_group_details",
+        "get_group_details", "create_group_prompt",
     }
     loc_filtered = bool((state.get("entities") or {}).get("location_explicitly_requested"))
 
@@ -1586,8 +1630,10 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "llm_calls": int(bool(llm_res["llm_invoked"])) + int(bool(intent_meta.get("llm_invoked"))),
         "llm_duration_ms": llm_res.get("duration_ms"),
         "intent": intent,
+        "capability": state.get("capability") or _cap.name,
         "detected_language": lang,
         "selected_tools": selected_tools,
+        "source_count": len(state.get("sources") or []),
         "fallback_used": fallback_used,
         "fallback_reason": fallback_reason,
         "duration_ms": total_ms,
@@ -1596,7 +1642,15 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "navigate_to": state.get("navigate_to"),
         "navigate_section": state.get("navigate_section"),
     }
-    return {"reply": final_reply, "llm_mode": llm_mode, "trace": trace}
+    return {
+        "reply": final_reply,
+        "llm_mode": llm_mode,
+        "capability": state.get("capability") or _cap.name,
+        "risk_level": state.get("risk_level") or _cap.risk_tier,
+        "sources": state.get("sources") or [],
+        "group_summary": state.get("group_summary"),
+        "trace": trace,
+    }
 
 
 def stream_respond(state: AgentState):
@@ -1629,7 +1683,7 @@ def stream_respond(state: AgentState):
         "count_my_groups", "list_active_groups", "list_my_groups",
         "list_group_members", "get_group_contributions", "get_group_cart",
         "group_budget_status", "group_order_status", "get_group_invitation",
-        "get_group_details",
+        "get_group_details", "create_group_prompt",
     }
     loc_filtered = bool((state.get("entities") or {}).get("location_explicitly_requested"))
 
@@ -1722,6 +1776,10 @@ def stream_respond(state: AgentState):
         {
             "reply": final_reply,
             "llm_mode": llm_mode,
+            "capability": state.get("capability") or _cap.name,
+            "risk_level": state.get("risk_level") or _cap.risk_tier,
+            "sources": state.get("sources") or [],
+            "group_summary": state.get("group_summary"),
             "trace": {
                 "active_provider": active_provider,
                 "model": active_model,
@@ -1730,8 +1788,10 @@ def stream_respond(state: AgentState):
                 "ttft_ms": llm_meta.get("ttft_ms"),
                 "llm_duration_ms": llm_meta.get("duration_ms"),
                 "intent": intent,
+                "capability": state.get("capability") or _cap.name,
                 "detected_language": lang,
                 "selected_tools": selected_tools,
+                "source_count": len(state.get("sources") or []),
                 "fallback_used": fallback_used,
                 "fallback_reason": fallback_reason,
                 "duration_ms": total_ms,

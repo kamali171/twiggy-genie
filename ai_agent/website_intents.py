@@ -188,7 +188,8 @@ _HELP_MAP = (
     (("change my password", "change password", "reset password", "update password"), "password"),
     (("how to use security", "about security", "security feature"), "security"),
     (("allergen", "allergy safety", "how do allergens"), "allergens"),
-    (("repeat food", "how to save dish", "how to organize"), "repeat_foods"),
+    (("repeat food", "repeat foods", "how to save dish", "how to organize"), "repeat_foods"),
+    (("create group", "create a group", "create food group", "create a food group", "group food share", "group create panna"), "group_food_share"),
     (("download report", "spending report", "excel", "pdf"), "spending"),
     (("how to change address", "update address", "add address"), "address"),
 )
@@ -266,9 +267,9 @@ def extract_price_constraints(raw_text: str) -> dict[str, Any]:
     if m_below:
         out["max_price"] = float(m_below.group(1))
 
-    if any(w in text for w in ("cheapest", "lowest price", "most affordable", "least expensive")):
+    if re.search(r"\b(cheap|cheapest|lowest price|most affordable|least expensive|budget[- ]friendly)\b", text):
         out["price_sort"] = "price_asc"
-    elif any(w in text for w in ("most expensive", "highest price", "priciest", "costliest")):
+    elif re.search(r"\b(most expensive|highest price|priciest|costliest)\b", text):
         out["price_sort"] = "price_desc"
 
     return out
@@ -344,12 +345,22 @@ def classify_website_intent(
     mem = memory or {}
     extra: dict[str, Any] = {}
 
-    # 1. Website help ("how do I change my password?", "explain how to use the Repeat Foods page")
-    if "no allergens" not in low and re.search(r"\b(how to|how do i|how can i|explain|guide|help me)\b", low):
+    # 1. Website help ("how do I change my password?", "what this repeat food option?", "how can i create group?")
+    if "no allergens" not in low and (
+        re.search(r"\b(how to|how do i|how can i|can i|explain|guide|help me|what(?:'s| is)?\s+(?:this|the)|about)\b", low)
+        or re.search(r"\b(create panna mudiyuma|epdi|eppadi)\b", low)
+    ):
         for kws, topic in _HELP_MAP:
             if any(k in low for k in kws):
                 extra["help_topic"] = topic
                 return "website_help", extra
+
+    # 1-grp-create. Explicit "create a food group" request -> collect missing details (never pretend created or say "0 groups"!)
+    if (
+        re.search(r"\b(create|start|make|open a new|new)\s+(?:a\s+|new\s+)?(?:food\s+)?group\b", low)
+        and not re.search(r"\b(how|can i|explain|guide|created|panna group ethana)\b", low)
+    ):
+        return "create_group_prompt", extra
 
     # 1-grp. Group Food Share intents (BEFORE generic order/cart/count/restaurant fallthroughs!)
     has_group_word = bool(re.search(
@@ -434,17 +445,21 @@ def classify_website_intent(
     if re.search(r"\b(order enga|enga iruku|order status enna)\b", low) and "order" in low:
         return "track_order", extra
 
-    # 1a-orders: ANY direct order-list / status-filtered order query (supports MULTIPLE statuses like "DELIVERED and CANCELLED"!)
+    # 1a-orders: ANY direct order-list / status-filtered order query (supports "active orders" and MULTIPLE statuses!)
     if (
         "order" in low
         and not re.search(r"\b(how many|count|number of|why|delay|late|cancel (?:order|my)|place|preview|repeat|track|explain|how does|how do i|how to|what happens)\b", low)
-        and re.search(r"\b(list|show|give|view|display|get|see|all|my|previous|past|recent|history|delivered|cancelled|canceled|accepted|placed|preparing|out for delivery|failed)\b", low)
+        and re.search(r"\b(list|show|give|view|display|get|see|all|my|active|open|ongoing|current|previous|past|recent|history|delivered|cancelled|canceled|accepted|placed|preparing|out for delivery|failed)\b", low)
     ):
-        matched_st = _extract_order_statuses(low)
-        if len(matched_st) == 1:
-            extra["order_status"] = matched_st[0]
-        elif len(matched_st) > 1:
-            extra["order_statuses"] = matched_st
+        if re.search(r"\b(active|open|ongoing|current|live)\b", low):
+            extra["order_statuses"] = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"]
+            extra["active_only_orders"] = True
+        else:
+            matched_st = _extract_order_statuses(low)
+            if len(matched_st) == 1:
+                extra["order_status"] = matched_st[0]
+            elif len(matched_st) > 1:
+                extra["order_statuses"] = matched_st
         if "image" in low:
             extra["with_images"] = True
         return "get_orders", extra
@@ -671,20 +686,35 @@ def classify_website_intent(
     food_q = _extract_food_query_tokens(low)
     excl_a = _extract_explicit_allergens(low)
 
-    # Check if this is a follow-up refinement to an active food search ("Under ₹150.", "Without dairy.", "Only vegetarian.")
+    # Check if this is a follow-up refinement to ANY active food search
+    # ("Show below ₹300.", "Only in Salem.", "Without dairy.", "Only vegetarian.", "Show the cheapest one.")
+    _food_search_intents = {
+        "price_range_search", "dietary_food_search", "budget_food_search",
+        "general_food_discovery", "dish_search",
+    }
+    loc_req_now, loc_city_now = detect_explicit_location(raw_text, profile)
+    only_city_refinement = bool(
+        loc_req_now and loc_city_now and re.fullmatch(
+            r"\s*(?:only\s+)?(?:in|from|at|near)?\s*[a-z\s]{2,28}(?:\s+only)?\s*[?.!]*\s*",
+            low,
+        )
+    )
+    cheapest_singular = bool(re.search(r"\b(cheapest|lowest price|most expensive|priciest)\s+(?:one|dish|item|option)\b", low))
     is_catalog_followup = (
-        mem.get("active_intent") == "price_range_search"
-        and not re.search(r"\b(add|order|cart|place|birthday|rain|weather|tired|friends|preview|track|cancel|restaurant|restaurants)\b", low)
+        mem.get("active_intent") in _food_search_intents
+        and not re.search(r"\b(add|order|cart|place|birthday|rain|weather|tired|friends|preview|track|cancel|restaurant|restaurants|group|groups)\b", low)
         and (
             bool(price_c)
             or bool(excl_a)
             or bool(diet_v)
+            or only_city_refinement
+            or cheapest_singular
             or re.fullmatch(r"\s*(under|below|within|above|over)\s*(?:₹|rs\.?|inr)?\s*\d{2,5}[!.?]*\s*", low)
             or re.fullmatch(r"\s*(without|no|free of)\s+[a-z\s]{2,20}[!.?]*\s*", low)
         )
     )
     if is_catalog_followup:
-        # Preserve prior cuisine/dish_query/diet/budget/allergens and update only newly specified constraints!
+        # Preserve prior cuisine/dish_query/diet/min_price/max_price/allergens/location and update only newly specified constraints!
         if cuisine_v:
             extra["cuisine"] = cuisine_v
         elif mem.get("active_cuisine"):
@@ -699,8 +729,17 @@ def classify_website_intent(
             extra["diet"] = mem["active_diet"]
         if price_c:
             extra.update(price_c)
-        elif mem.get("budget") is not None:
-            extra["max_price"] = mem["budget"]
+            if "min_price" not in price_c and mem.get("min_price") is not None and "exact_price" not in price_c:
+                extra["min_price"] = mem["min_price"]
+            if "max_price" not in price_c and mem.get("budget") is not None and "exact_price" not in price_c:
+                extra["max_price"] = mem["budget"]
+        else:
+            if mem.get("min_price") is not None:
+                extra["min_price"] = mem["min_price"]
+            if mem.get("budget") is not None:
+                extra["max_price"] = mem["budget"]
+        if cheapest_singular:
+            extra["singular_result"] = True
         merged_excl = normalize_allergens(
             list(profile.get("allergens") or [])
             + list(mem.get("active_exclude_allergens") or [])
@@ -709,7 +748,14 @@ def classify_website_intent(
         if merged_excl:
             extra["exclude_allergens"] = merged_excl
             extra["explicit_allergens"] = normalize_allergens(list(mem.get("active_exclude_allergens") or []) + excl_a)
-        extra["location_explicitly_requested"] = False
+        if loc_req_now and loc_city_now:
+            extra["location_explicitly_requested"] = True
+            extra["city"] = loc_city_now
+        elif mem.get("location"):
+            extra["location_explicitly_requested"] = True
+            extra["city"] = mem["location"]
+        else:
+            extra["location_explicitly_requested"] = False
         return "price_range_search", extra
 
     has_sweet = cuisine_v == "Desserts" or any(w in low for w in _SWEET_WORDS)
@@ -763,6 +809,21 @@ def execute_website_intent(
 ) -> dict[str, Any] | None:
     """Execute website-aware intents using real MCP_TOOL_REGISTRY tools. Returns updates dict or None."""
     updates: dict[str, Any] = {}
+
+    # ---------- Create Group Guided Collection (never fakes creation or says "0 groups") ----------
+    if intent == "create_group_prompt":
+        updates["requires_clarification"] = True
+        updates["navigate_to"] = "groups"
+        updates["reply"] = (
+            "I can help you create a **Group Food Share** group! I won't create one until all required details are provided.\n\n"
+            "Please share:\n"
+            "- **Group Name** (e.g., *Friday Team Lunch*)\n"
+            "- **Restaurant** (choose an open restaurant by name or ID, e.g., `R001`)\n"
+            "- **Order Deadline** (must be in the future, e.g., *in 2 hours*)\n"
+            "- *Optional:* budget (₹), max participants (2–50), delivery/pickup, and split method (*individual* or *equal*)\n\n"
+            "Or click **Open Group Food Share** below to create it with the full form and instant QR invite link."
+        )
+        return updates
 
     # ---------- Group Food Share Intents (REAL Neon PostgreSQL via group_service + MCP) ----------
     if intent in ("count_my_groups", "list_active_groups", "list_my_groups"):
@@ -1070,6 +1131,7 @@ def execute_website_intent(
                 state=state,
                 event_cb=event_cb,
                 force_provider=state.get("force_provider"),
+                rag_hits=rag_hits,
             )
             if not rag_hits and any(p in (res.get("reply") or "").lower() for p in ("not currently supported", "don't have", "unavailable", "cannot answer")):
                 log_unanswered_question(
@@ -1082,6 +1144,8 @@ def execute_website_intent(
                     reason="no_rag_hit_or_unsupported",
                 )
         updates["reply"] = res["reply"]
+        if res.get("llm_mode"):
+            updates["llm_mode"] = res["llm_mode"]
         updates["sources"] = [
             {
                 "doc_id": h["doc_id"],
@@ -1128,7 +1192,17 @@ def execute_website_intent(
             }
             for h in rag_hits
         ]
-        updates["reply"] = res.get("help_text") or (rag_hits[0]["content"] if rag_hits else "Ask me about any Twiggy Genie page or feature.")
+        if res.get("topic") == topic and res.get("help_text"):
+            updates["reply"] = res["help_text"]
+        elif rag_hits:
+            best = rag_hits[0]
+            heading = (best.get("heading") or "").strip()
+            hdr = f"**{best.get('title', 'Twiggy Genie Guide')}**" + (f" — *{heading}*" if heading else "")
+            updates["reply"] = f"{hdr}\n\n{best['content']}"
+            if topic == "group_food_share":
+                updates["navigate_to"] = "groups"
+        else:
+            updates["reply"] = res.get("help_text") or "Ask me about any Twiggy Genie page or feature."
         return updates
 
     if intent == "navigate_website":
@@ -1473,8 +1547,8 @@ def execute_website_intent(
         orders = res.get("orders") or []
         counts = res.get("status_counts") or {}
         if st_list:
-            lbl = " and ".join(s.replace("_", " ").lower() for s in st_list)
-            lbl_hdr = f" {lbl}"
+            lbl = " active" if entities.get("active_only_orders") else " " + " and ".join(s.replace("_", " ").lower() for s in st_list)
+            lbl_hdr = lbl
         else:
             lbl_hdr = " recent"
         if not orders:
@@ -1540,6 +1614,20 @@ def execute_website_intent(
         diet = entities.get("diet")
         cuisine = entities.get("cuisine")
         dish_q = entities.get("dish_query")
+        singular = bool(entities.get("singular_result"))
+        result_limit = 1 if singular else 6
+
+        # Always persist active filter state so multi-turn follow-ups retain diet, price, and explicit location!
+        ctx = dict(state.get("active_context") or {})
+        ctx["active_intent"] = "price_range_search"
+        ctx["active_diet"] = diet
+        ctx["active_cuisine"] = cuisine
+        ctx["active_dish_query"] = dish_q
+        ctx["min_price"] = min_p
+        ctx["budget"] = max_p
+        ctx["location"] = city_filter
+        ctx["active_exclude_allergens"] = excl
+        updates["active_context"] = ctx
 
         res = call_mcp(
             state,
@@ -1557,7 +1645,7 @@ def execute_website_intent(
             max_spice=max_sp,
             sort_by=sort_by,
             only_open=False,
-            limit=6,
+            limit=result_limit,
             user_id=user_id,
         )
         dishes = res.get("dishes") or []
@@ -1598,6 +1686,15 @@ def execute_website_intent(
             f"{diet} {dish_q or cuisine or 'dishes'}" if diet and (dish_q or cuisine)
             else (f"{dish_q} ({cuisine})" if dish_q and cuisine else (dish_q or cuisine or (f"{diet} dishes" if diet else "dishes")))
         )
+        if singular and dishes:
+            d0 = dishes[0]
+            sort_lbl = "cheapest" if sort_by == "price_asc" else "most expensive"
+            updates["reply"] = (
+                f"The **{sort_lbl}** matching option ({label}{scope_label}) is "
+                f"**{d0['name']}** (`{d0['id']}`) at **{d0['restaurant_name']}** ({d0['restaurant_city']}) "
+                f"for **₹{float(d0['price']):.0f}** (from **{total_m}** matching dish{'es' if total_m != 1 else ''}, live catalogue range: **{range_txt}**)."
+            )
+            return updates
         updates["reply"] = (
             f"Found **{total_m}** matching {label} across **{uniq_r} unique restaurant{'s' if uniq_r != 1 else ''}**{scope_label} "
             f"(showing top **{len(dishes)}**, live catalogue range: **{range_txt}**):"

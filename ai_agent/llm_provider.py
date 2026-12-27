@@ -179,40 +179,46 @@ def invoke_llm_with_failover(
             attempts.append({"provider": prov, "model": model, "ok": False, "error": last_reason})
             continue
         p_t0 = time.perf_counter()
-        try:
-            resp = client.invoke(messages)
-            text = _extract_chunk_text(getattr(resp, "content", "")).strip()
-            ms = round((time.perf_counter() - p_t0) * 1000, 1)
-            if not text:
-                last_reason = "invalid_structured_output"
-                attempts.append({"provider": prov, "model": model, "ok": False, "error": last_reason, "duration_ms": ms})
-                continue
-            attempts.append({"provider": prov, "model": model, "ok": True, "duration_ms": ms})
-            logger.info(
-                "[LLM] purpose=%s provider=%s model=%s ok=True ms=%s failover=%s",
-                purpose, prov, model, ms, idx > 0,
-            )
-            return {
-                "ok": True,
-                "content": text,
-                "provider": prov,
-                "model": model,
-                "llm_invoked": True,
-                "fallback_used": idx > 0,
-                "fallback_reason": (f"failed_over_from_{order[0]}:{last_reason}" if idx > 0 else None),
-                "attempts": attempts,
-                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
-            }
-        except Exception as exc:
-            err_code = classify_llm_error(exc)
-            _mark_cooldown(prov, err_code)
-            ms = round((time.perf_counter() - p_t0) * 1000, 1)
-            last_reason = err_code
-            attempts.append({"provider": prov, "model": model, "ok": False, "error": err_code, "duration_ms": ms})
-            logger.warning(
-                "[LLM] purpose=%s provider=%s model=%s ok=False error=%s ms=%s",
-                purpose, prov, model, err_code, ms,
-            )
+        max_attempts = 2
+        for attempt_num in range(1, max_attempts + 1):
+            try:
+                resp = client.invoke(messages)
+                text = _extract_chunk_text(getattr(resp, "content", "")).strip()
+                ms = round((time.perf_counter() - p_t0) * 1000, 1)
+                if not text:
+                    last_reason = "invalid_structured_output"
+                    attempts.append({"provider": prov, "model": model, "ok": False, "error": last_reason, "duration_ms": ms})
+                    break
+                attempts.append({"provider": prov, "model": model, "ok": True, "duration_ms": ms, "attempt": attempt_num})
+                logger.info(
+                    "[LLM] purpose=%s provider=%s model=%s ok=True ms=%s failover=%s attempt=%d",
+                    purpose, prov, model, ms, idx > 0, attempt_num,
+                )
+                return {
+                    "ok": True,
+                    "content": text,
+                    "provider": prov,
+                    "model": model,
+                    "llm_invoked": True,
+                    "fallback_used": idx > 0,
+                    "fallback_reason": (f"failed_over_from_{order[0]}:{last_reason}" if idx > 0 else None),
+                    "attempts": attempts,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+                }
+            except Exception as exc:
+                err_code = classify_llm_error(exc)
+                ms = round((time.perf_counter() - p_t0) * 1000, 1)
+                last_reason = err_code
+                attempts.append({"provider": prov, "model": model, "ok": False, "error": err_code, "duration_ms": ms, "attempt": attempt_num})
+                logger.warning(
+                    "[LLM] purpose=%s provider=%s model=%s ok=False error=%s ms=%s attempt=%d",
+                    purpose, prov, model, err_code, ms, attempt_num,
+                )
+                if err_code in {"timeout", "connection_failure"} and attempt_num < max_attempts:
+                    time.sleep(0.15)
+                    continue
+                _mark_cooldown(prov, err_code)
+                break
 
     return {
         "ok": False,

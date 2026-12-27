@@ -316,6 +316,7 @@ class ChatResponse(BaseModel):
     risk_level: str | None = None
     sources: list[dict[str, Any]] = Field(default_factory=list)
     group_summary: dict[str, Any] | None = None
+    active_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class MessageFeedbackRequest(BaseModel):

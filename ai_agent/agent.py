@@ -117,7 +117,7 @@ class TwiggyGenieAgent:
                 "active_intent", "active_topic", "active_order_status", "active_restaurant_id", "active_restaurant_name",
                 "active_group_id", "active_group_name", "last_group_names", "last_group_ids", "active_diet",
                 "active_cuisine", "active_dish_query", "active_exclude_allergens", "selected_dish_id",
-                "occasion", "meal_type", "budget", "guest_count",
+                "occasion", "meal_type", "budget", "min_price", "guest_count",
                 "portion_preference", "min_spice", "max_spice", "location",
             ):
                 if ctx.get(k) is not None:
@@ -236,6 +236,7 @@ class TwiggyGenieAgent:
             "risk_level": result.get("risk_level"),
             "sources": result.get("sources") or [],
             "group_summary": result.get("group_summary"),
+            "active_context": result.get("active_context") or {},
         }
 
     def chat(
@@ -338,8 +339,13 @@ class TwiggyGenieAgent:
 
         t0 = time.perf_counter()
         tool_events: list[dict[str, Any]] = []
-        if cap.name == "website_support" and state.get("intent") != "out_of_scope":
-            yield {"type": "status", "stage": "knowledge_retrieval", "status_message": cap.status_message}
+        import re as _re
+        _will_rag = (
+            (cap.name == "website_support" or state.get("intent") in {"website_qa", "website_help"})
+            or (state.get("intent") == "ambiguous" and bool(_re.search(r"[\u0900-\u0dff?]", message or "")))
+        )
+        if _will_rag and state.get("intent") != "out_of_scope":
+            yield {"type": "status", "stage": "knowledge_retrieval", "status_message": "Searching Twiggy Genie knowledge base…"}
         u3 = _node_execute_tools(state, event_cb=tool_events.append)
         tools_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u3)
