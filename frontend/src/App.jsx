@@ -109,19 +109,19 @@ export default function App() {
   };
 
   const loadAuthenticatedData = async (authenticatedUser) => {
+    setUser(authenticatedUser);
     const [st, c, rests, dishes, rf] = await Promise.all([
       systemApi.stats().catch(() => null),
-      cartApi.get(),
-      restaurantApi.search({ only_open: true, limit: 4 }),
-      dishApi.search({ only_open: true, limit: 6 }),
+      cartApi.get().catch(() => null),
+      restaurantApi.search({ only_open: true, limit: 4 }).catch(() => []),
+      dishApi.search({ only_open: true, limit: 6 }).catch(() => []),
       repeatApi.list().catch(() => []),
     ]);
-    setStats(st);
-    setUser(authenticatedUser);
-    setCart(c);
-    setFeatured(rests);
-    setFeaturedDishes(dishes);
-    setRepeatFoods(rf);
+    if (st) setStats(st);
+    if (c) setCart(c);
+    setFeatured(Array.isArray(rests) ? rests : []);
+    setFeaturedDishes(Array.isArray(dishes) ? dishes : []);
+    setRepeatFoods(Array.isArray(rf) ? rf : []);
   };
 
   // Strict startup auth check — NEVER auto-login or fall back to any demo user!
@@ -388,15 +388,12 @@ export default function App() {
     }
   };
 
-  const handleAuthChanged = async (newUser, message) => {
-    // Clear previous customer state before loading newly authenticated customer's data
+  const handleAuthChanged = (newUser, message) => {
+    // Clear previous customer state and navigate immediately after login succeeds;
+    // secondary dashboard widgets hydrate in parallel without blocking "Signing in...".
     clearAllUserState();
     setAuthBanner('');
-    try {
-      await loadAuthenticatedData(newUser);
-    } catch {
-      setUser(newUser);
-    }
+    setUser(newUser);
     setView('home');
     try {
       window.history.replaceState({}, '', '/');
@@ -404,6 +401,7 @@ export default function App() {
       /* ignore */
     }
     showToast(message || `Signed in as ${newUser?.name}`);
+    loadAuthenticatedData(newUser).catch(() => {});
   };
 
   const handleSavePreferencesRedirect = async (message) => {

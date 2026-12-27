@@ -9,7 +9,9 @@ Serves:
 
 from __future__ import annotations
 
+import logging
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,10 +20,12 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+
+logger = logging.getLogger("twiggy_genie.api")
 
 from backend.config import APP_NAME, APP_VERSION, BASE_DIR, CORS_ORIGINS, CORS_ORIGIN_REGEX
 from backend.database import init_db, session_scope
@@ -64,6 +68,35 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def log_request_timing(request: Request, call_next):
+    """Structured server-side timing & error logging without leaking secrets or tokens."""
+    t0 = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        logger.error(
+            "api_error method=%s path=%s duration_ms=%.1f error_type=%s",
+            request.method,
+            request.url.path,
+            ms,
+            type(exc).__name__,
+        )
+        raise
+    ms = round((time.perf_counter() - t0) * 1000, 1)
+    response.headers["X-Process-Time-Ms"] = str(ms)
+    if request.url.path.startswith("/api/") and (response.status_code >= 400 or ms >= 1000):
+        logger.info(
+            "api_request method=%s path=%s status=%d duration_ms=%.1f",
+            request.method,
+            request.url.path,
+            response.status_code,
+            ms,
+        )
+    return response
 
 app.include_router(system.router)
 app.include_router(eval_route.router)

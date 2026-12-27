@@ -174,7 +174,11 @@ def _create_otp(db: Session, user_id: str, channel: str, target_value: str) -> s
     return code
 
 
-# ---------- ALLERGENS REGISTRY (FROM ACTUAL DB) ----------
+# ---------- ALLERGENS REGISTRY (FROM ACTUAL DB, TTL-CACHED) ----------
+_ALLERGEN_CACHE: dict[str, Any] = {"ts": 0.0, "payload": None}
+_ALLERGEN_CACHE_TTL_SEC = 300.0
+
+
 @router.get("/allergens")
 def list_allergens(db: Session = Depends(get_db)):
     """Return distinct real allergens discovered directly from dishes.allergens_json.
@@ -182,6 +186,10 @@ def list_allergens(db: Session = Depends(get_db)):
     Never uses AI-generated ingredients to determine allergens.
     Strictly keeps peanut and tree_nut separate.
     """
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if _ALLERGEN_CACHE["payload"] is not None and (now_ts - _ALLERGEN_CACHE["ts"]) < _ALLERGEN_CACHE_TTL_SEC:
+        return _ALLERGEN_CACHE["payload"]
+
     rows = db.scalars(select(Dish.allergens_json)).all()
     counts: Counter[str] = Counter()
     unknown_count = 0
@@ -204,12 +212,15 @@ def list_allergens(db: Session = Depends(get_db)):
         }
         for k, cnt in sorted(counts.items(), key=lambda x: (-x[1], x[0]))
     ]
-    return {
+    payload = {
         "allergens": allergens,
         "total_allergens": len(allergens),
         "unknown_allergen_dishes": unknown_count,
         "source": "dishes.allergens_json",
     }
+    _ALLERGEN_CACHE["ts"] = now_ts
+    _ALLERGEN_CACHE["payload"] = payload
+    return payload
 
 
 # ---------- PREFERENCES ----------

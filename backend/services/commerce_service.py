@@ -177,7 +177,6 @@ def _cart_signature(cart: Cart) -> str:
 
 
 def _serialize_cart(db: Session, user: User, cart: Cart) -> dict[str, Any]:
-    db.refresh(cart)
     items_raw = (
         db.scalars(
             select(CartItem)
@@ -329,6 +328,7 @@ def search_restaurants(
     sort_by: str = "rating",
     diet: str | None = None,
     exclude_allergens: list[str] | None = None,
+    user_allergens: list[str] | None = None,
     limit: int = 20,
     offset: int = 0,
     user_lat: float | None = None,
@@ -355,49 +355,82 @@ def search_restaurants(
         )
     stmt = stmt.order_by(Restaurant.is_open.desc(), Restaurant.rating.desc())
     restaurants = db.scalars(stmt).all()
+    if not restaurants:
+        return []
 
+    rest_ids = [r.id for r in restaurants]
     dish_counts = dict(
-        db.execute(select(Dish.restaurant_id, func.count(Dish.id)).group_by(Dish.restaurant_id)).all()
+        db.execute(
+            select(Dish.restaurant_id, func.count(Dish.id))
+            .where(Dish.restaurant_id.in_(rest_ids))
+            .group_by(Dish.restaurant_id)
+        ).all()
     )
 
     excl = normalize_allergens(exclude_allergens)
+    u_allergens = normalize_allergens(user_allergens)
+    has_dish_filter = bool(diet or excl or min_price is not None or max_price is not None)
+    eval_allergens = excl if excl else u_allergens
+
+    # Batch-fetch ONLY lightweight dish columns in a single SQL query (fixes 120-240x N+1 on Neon)
+    dishes_by_rest: dict[str, list[tuple[Any, ...]]] = {}
+    if has_dish_filter or eval_allergens:
+        dish_rows = db.execute(
+            select(
+                Dish.restaurant_id,
+                Dish.name,
+                Dish.veg_type,
+                Dish.jain_friendly,
+                Dish.allergens_json,
+                Dish.allergen_status,
+                Dish.price,
+            ).where(Dish.restaurant_id.in_(rest_ids))
+        ).all()
+        for row in dish_rows:
+            dishes_by_rest.setdefault(row[0], []).append(row)
+
     results: list[dict[str, Any]] = []
     for r in restaurants:
-        r_dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r.id)).all()
-        c_cnt = 0
-        u_cnt = 0
-        nc_cnt = 0
-        has_match = False
-        r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(r.description)[0])
-        for d in r_dishes:
-            check = check_allergen_safety(
-                json.loads(d.allergens_json or "[]"), d.allergen_status, excl, d.name, restaurant_cross_contact=r_cc
-            )
-            if check["status"] == "conflict":
-                c_cnt += 1
-            elif check["status"] == "unknown":
-                u_cnt += 1
-            elif check["status"] == "no_listed_conflict":
-                nc_cnt += 1
-            if min_price is not None and float(d.price) < float(min_price):
+        c_cnt = u_cnt = nc_cnt = 0
+        if has_dish_filter or eval_allergens:
+            r_dishes = dishes_by_rest.get(r.id, [])
+            r_cc = extract_restaurant_cross_contact(sanitize_untrusted_text(r.description)[0])
+            has_match = False
+            for _rid, d_name, d_veg, d_jain, d_allergens_json, d_allergen_status, d_price in r_dishes:
+                try:
+                    d_allergens = json.loads(d_allergens_json or "[]")
+                except Exception:
+                    d_allergens = []
+                check = check_allergen_safety(
+                    d_allergens, d_allergen_status, eval_allergens, d_name, restaurant_cross_contact=r_cc
+                )
+                if check["status"] == "conflict":
+                    c_cnt += 1
+                elif check["status"] == "unknown":
+                    u_cnt += 1
+                elif check["status"] == "no_listed_conflict":
+                    nc_cnt += 1
+                if has_dish_filter:
+                    if min_price is not None and float(d_price) < float(min_price):
+                        continue
+                    if max_price is not None and float(d_price) > float(max_price):
+                        continue
+                    if diet and not matches_diet(d_veg, d_jain, diet):
+                        continue
+                    if excl and not check["safe"]:
+                        continue
+                    has_match = True
+            if has_dish_filter and not has_match:
                 continue
-            if max_price is not None and float(d.price) > float(max_price):
-                continue
-            if diet and not matches_diet(d.veg_type, d.jain_friendly, diet):
-                continue
-            if excl and not check["safe"]:
-                continue
-            has_match = True
-        if (diet or excl or min_price is not None or max_price is not None) and not has_match:
-            continue
+
         item = _restaurant_dict(
             r,
             user_lat,
             user_lng,
-            dish_counts.get(r.id, len(r_dishes)),
-            conflict_count=c_cnt,
-            unknown_count=u_cnt,
-            no_conflict_count=nc_cnt,
+            dish_counts.get(r.id, 0),
+            conflict_count=c_cnt if (has_dish_filter or eval_allergens) else None,
+            unknown_count=u_cnt if (has_dish_filter or eval_allergens) else None,
+            no_conflict_count=nc_cnt if (has_dish_filter or eval_allergens) else None,
         )
         if max_distance_km is not None and item.get("distance_km") is not None and item["distance_km"] > float(max_distance_km):
             continue
@@ -525,6 +558,14 @@ def search_dishes(
         stmt = stmt.where(Dish.restaurant_id == restaurant_id.strip().upper())
     if jain_friendly is True:
         stmt = stmt.where(Dish.jain_friendly.is_(True))
+    if diet:
+        dl = diet.strip().lower()
+        if dl in {"veg", "vegetarian"}:
+            stmt = stmt.where(Dish.veg_type == "veg")
+        elif dl == "jain":
+            stmt = stmt.where(Dish.veg_type == "veg", Dish.jain_friendly.is_(True))
+        elif dl in {"egg", "eggetarian"}:
+            stmt = stmt.where(Dish.veg_type.in_(["veg", "egg"]))
     if exact_price is not None:
         stmt = stmt.where(Dish.price == float(exact_price))
     else:
@@ -549,23 +590,27 @@ def search_dishes(
         )
     stmt = stmt.order_by(Dish.rating.desc(), Dish.price.asc())
 
-    dishes = db.scalars(stmt).all()
     excl = normalize_allergens(exclude_allergens)
+    # Push LIMIT/OFFSET into SQL when no post-SQL allergen/ETA filter requires Python scanning
+    sql_paginated = (not excl) and (max_eta is None)
+    if sql_paginated:
+        stmt = stmt.offset(max(0, int(offset))).limit(int(limit))
+
+    dishes = db.scalars(stmt).all()
     results: list[dict[str, Any]] = []
     skipped = 0
     for d in dishes:
-        if diet and not matches_diet(d.veg_type, d.jain_friendly, diet):
-            continue
-        allergens = json.loads(d.allergens_json or "[]")
-        safety = check_allergen_safety(allergens, d.allergen_status, excl, d.name)
-        if excl and not safety["safe"]:
-            continue
-        if strict_allergen_safe and excl and safety["status"] == "unknown":
-            continue
+        if not sql_paginated:
+            allergens = json.loads(d.allergens_json or "[]")
+            safety = check_allergen_safety(allergens, d.allergen_status, excl, d.name)
+            if excl and not safety["safe"]:
+                continue
+            if strict_allergen_safe and excl and safety["status"] == "unknown":
+                continue
         dd = _dish_dict(d, d.restaurant, excl, user_lat, user_lng)
         if max_eta is not None and dd["eta_minutes"] is not None and dd["eta_minutes"] > int(max_eta):
             continue
-        if skipped < max(0, int(offset)):
+        if not sql_paginated and skipped < max(0, int(offset)):
             skipped += 1
             continue
         results.append(dd)
@@ -1066,7 +1111,69 @@ def list_orders(db: Session, user: User) -> list[dict[str, Any]]:
     orders = db.scalars(
         select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc())
     ).all()
-    return [_serialize_order(db, o) for o in orders]
+    if not orders:
+        return []
+
+    order_ids = [o.id for o in orders]
+    rest_ids = list({o.restaurant_id for o in orders if o.restaurant_id})
+    rest_map = (
+        {r.id: r for r in db.scalars(select(Restaurant).where(Restaurant.id.in_(rest_ids))).all()}
+        if rest_ids
+        else {}
+    )
+    items_by_order: dict[str, list[OrderItem]] = {}
+    for oi in db.scalars(select(OrderItem).where(OrderItem.order_id.in_(order_ids))).all():
+        items_by_order.setdefault(oi.order_id, []).append(oi)
+    events_by_order: dict[str, list[OrderTracking]] = {}
+    for ev in db.scalars(
+        select(OrderTracking)
+        .where(OrderTracking.order_id.in_(order_ids))
+        .order_by(OrderTracking.timestamp.asc())
+    ).all():
+        events_by_order.setdefault(ev.order_id, []).append(ev)
+
+    out: list[dict[str, Any]] = []
+    for order in orders:
+        rest = rest_map.get(order.restaurant_id)
+        items = items_by_order.get(order.id, [])
+        events = events_by_order.get(order.id, [])
+        out.append(
+            {
+                "id": order.id,
+                "user_id": order.user_id,
+                "customer_name": user.name,
+                "restaurant_id": order.restaurant_id,
+                "restaurant_name": rest.name if rest else order.restaurant_id,
+                "restaurant_city": rest.city if rest else None,
+                "restaurant_lat": rest.lat if rest else None,
+                "restaurant_lng": rest.lng if rest else None,
+                "status": order.status,
+                "subtotal": round(float(order.subtotal), 2),
+                "tax_amount": round(float(order.tax_amount), 2),
+                "delivery_fee": round(float(order.delivery_fee), 2),
+                "total_amount": round(float(order.total_amount), 2),
+                "delivery_address": order.delivery_address,
+                "eta_minutes": order.eta_minutes,
+                "created_at": order.created_at,
+                "items": [
+                    {
+                        "dish_id": i.dish_id,
+                        "dish_name": i.dish_name,
+                        "quantity": i.quantity,
+                        "unit_price": round(float(i.unit_price), 2),
+                        "line_total": round(float(i.line_total), 2),
+                        "image_url": get_dish_image_url(i.dish_id, i.dish_name),
+                    }
+                    for i in items
+                ],
+                "tracking_events": [
+                    {"status": e.status, "note": e.note, "timestamp": e.timestamp}
+                    for e in events
+                ],
+                "duplicate_prevented": False,
+            }
+        )
+    return out
 
 
 def track_order(db: Session, user: User, order_id: str) -> dict[str, Any]:

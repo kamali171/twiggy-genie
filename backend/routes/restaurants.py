@@ -43,20 +43,31 @@ def _attach_user_allergen_counts(
 ) -> list[dict]:
     if not restaurants:
         return restaurants
+    rest_ids = [r["id"] for r in restaurants]
+    rows = db.execute(
+        select(Dish.restaurant_id, Dish.name, Dish.allergens_json, Dish.allergen_status)
+        .where(Dish.restaurant_id.in_(rest_ids))
+    ).all()
+    by_rest: dict[str, list[tuple[str, str, str]]] = {}
+    for rid, d_name, d_alg, d_status in rows:
+        by_rest.setdefault(rid, []).append((d_name, d_alg, d_status))
     for r in restaurants:
-        r_dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r["id"])).all()
         r_cc = {
             "status": r.get("cross_contact_status", "unverified"),
             "label": r.get("cross_contact_label", "Cross-contact unverified"),
             "info": r.get("cross_contact_info"),
         }
         c_cnt = u_cnt = nc_cnt = 0
-        for d in r_dishes:
+        for d_name, d_alg, d_status in by_rest.get(r["id"], []):
+            try:
+                parsed = json.loads(d_alg or "[]")
+            except Exception:
+                parsed = []
             check = check_allergen_safety(
-                json.loads(d.allergens_json or "[]"),
-                d.allergen_status,
+                parsed,
+                d_status,
                 user_allergens,
-                d.name,
+                d_name,
                 restaurant_cross_contact=r_cc,
             )
             if check["status"] == "conflict":
@@ -106,13 +117,12 @@ def list_restaurants(
         sort_by=sort_by,
         diet=diet,
         exclude_allergens=excl,
+        user_allergens=user_allergens,
         limit=limit,
         offset=offset,
         user_lat=current_user.lat,
         user_lng=current_user.lng,
     )
-    if user_allergens and not excl:
-        return _attach_user_allergen_counts(results, db, user_allergens)
     return results
 
 

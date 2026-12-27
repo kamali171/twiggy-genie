@@ -16,7 +16,7 @@ class Base(DeclarativeBase):
 
 
 _is_sqlite = DATABASE_URL.startswith("sqlite")
-_connect_args = {"check_same_thread": False} if _is_sqlite else {}
+_connect_args = {"check_same_thread": False} if _is_sqlite else {"connect_timeout": 10}
 _engine_kwargs = {"pool_pre_ping": True} if not _is_sqlite else {}
 if not _is_sqlite:
     _engine_kwargs["pool_recycle"] = 300

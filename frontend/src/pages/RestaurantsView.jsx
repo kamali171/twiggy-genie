@@ -96,9 +96,15 @@ export default function RestaurantsView({
   }, [user?.allergens]);
 
   useEffect(() => {
-    restaurantApi.search({ limit: 120 }).then(setAllRestaurantsMeta).catch(() => {});
     accountApi.getAllergens().then((res) => setAllergenOptions(res.allergens || [])).catch(() => {});
   }, []);
+
+  // Lazy-load full restaurant dropdown only when switching to Food & Dishes (avoids duplicate mount fetch)
+  useEffect(() => {
+    if (mode === 'dishes' && allRestaurantsMeta.length === 0) {
+      restaurantApi.search({ limit: 120 }).then(setAllRestaurantsMeta).catch(() => {});
+    }
+  }, [mode, allRestaurantsMeta.length]);
 
   // Debounce price slider
   useEffect(() => {
@@ -391,8 +397,15 @@ export default function RestaurantsView({
           </div>
 
           {rError && (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              {rError}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+              <span>{rError}</span>
+              <button
+                type="button"
+                onClick={() => fetchRestaurants(false, 0)}
+                className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-white px-3 py-1 font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                <RotateCcw className="h-3 w-3" /> Retry
+              </button>
             </div>
           )}
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -15,10 +17,29 @@ from backend.services.safety import CITY_COORDS
 router = APIRouter(prefix="/api", tags=["System"])
 
 
+@lru_cache(maxsize=1)
+def _cached_dataset_report() -> dict:
+    """Cache validation of immutable catalog JSON files once per process."""
+    restaurants, dishes, intents = load_raw_dataset()
+    report = validate_dataset(restaurants, dishes, intents)
+    return {
+        "valid": report["valid"],
+        "warnings": report["warnings"],
+        "stats": report["stats"],
+        "cities": sorted(CITY_COORDS.keys()),
+        "cuisines": sorted(report["stats"]["cuisines"].keys()),
+    }
+
+
 @router.get("/health")
 def health(db: Session = Depends(get_db)):
-    rest_count = db.scalar(select(func.count(Restaurant.id))) or 0
-    dish_count = db.scalar(select(func.count(Dish.id))) or 0
+    row = db.execute(
+        select(
+            select(func.count(Restaurant.id)).scalar_subquery(),
+            select(func.count(Dish.id)).scalar_subquery(),
+        )
+    ).one()
+    rest_count, dish_count = int(row[0] or 0), int(row[1] or 0)
     llm_configured = bool(GEMINI_API_KEY or GROQ_API_KEY)
     return {
         "status": "ok",
@@ -34,17 +55,15 @@ def health(db: Session = Depends(get_db)):
 
 @router.get("/dataset/stats")
 def dataset_stats(db: Session = Depends(get_db)):
-    restaurants, dishes, intents = load_raw_dataset()
-    report = validate_dataset(restaurants, dishes, intents)
-    db_rest = db.scalar(select(func.count(Restaurant.id))) or 0
-    db_dish = db.scalar(select(func.count(Dish.id))) or 0
-    cities = sorted(CITY_COORDS.keys())
-    cuisines = sorted(report["stats"]["cuisines"].keys())
+    base = _cached_dataset_report()
+    row = db.execute(
+        select(
+            select(func.count(Restaurant.id)).scalar_subquery(),
+            select(func.count(Dish.id)).scalar_subquery(),
+        )
+    ).one()
+    db_rest, db_dish = int(row[0] or 0), int(row[1] or 0)
     return {
-        "valid": report["valid"],
-        "warnings": report["warnings"],
-        "stats": report["stats"],
-        "cities": cities,
-        "cuisines": cuisines,
+        **base,
         "db_counts": {"restaurants": db_rest, "dishes": db_dish},
     }

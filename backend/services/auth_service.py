@@ -113,11 +113,10 @@ def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
     user = db.scalar(select(User).where(User.email == clean_email))
     if not user or not verify_password(password, user.password_hash):
         raise ValueError("Invalid email or password.")
-    # Issue a valid token if previously invalidated on logout
+    # Issue a valid token only if missing or previously invalidated on logout
     if not user.api_token or user.api_token.startswith("revoked_"):
         user.api_token = generate_token()
         db.commit()
-    db.refresh(user)
     return user, user.api_token
 
 
