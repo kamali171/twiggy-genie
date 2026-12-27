@@ -174,7 +174,6 @@ Verify health:
 ```powershell
 cd frontend
 npm install
-npm run dev
 ```
 
 - Development UI: **`http://localhost:5173`** (configured via `frontend/.env`; Vite proxies `/api` and `/mcp` to `http://127.0.0.1:8000`)

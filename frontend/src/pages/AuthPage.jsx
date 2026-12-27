@@ -56,12 +56,14 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [devCode, setDevCode] = useState('');
 
-  // Dev-only demo credentials (never shown in production builds)
-  const [demoCreds, setDemoCreds] = useState(null);
+  // Permanently displayed demo login credentials (also synced from backend when enabled)
+  const [demoCreds, setDemoCreds] = useState({
+    email: 'demo@twiggygenie.ai',
+    password: 'TwiggyDemo!2026',
+  });
   const [copiedField, setCopiedField] = useState(null);
 
   useEffect(() => {
-    if (!import.meta.env.DEV) return;
     authApi
       .demoCredentials()
       .then((res) => {
@@ -70,7 +72,7 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
         }
       })
       .catch(() => {
-        /* ignore */
+        /* keep default demo credentials displayed */
       });
   }, []);
 
@@ -459,57 +461,55 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
                 </button>
               </p>
 
-              {/* Development / Demo Mode Credentials Card */}
-              {import.meta.env.DEV && demoCreds && (
-                <div className="mt-2.5 rounded-2xl border border-limeaccent-400/60 bg-limeaccent-400/10 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-forest-950">Demo Login</span>
-                    <span className="rounded-full bg-forest-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-limeaccent-300">
-                      Dev Only
-                    </span>
+              {/* Permanent Demo Login Credentials Card */}
+              <div className="mt-2.5 rounded-2xl border border-limeaccent-400/60 bg-limeaccent-400/10 p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-forest-950">Demo Login</span>
+                  <span className="rounded-full bg-forest-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-limeaccent-300">
+                    Demo Account
+                  </span>
+                </div>
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
+                    <div className="min-w-0 truncate">
+                      <span className="font-semibold text-forest-800">Email ID: </span>
+                      <span className="font-mono text-forest-950">{demoCreds.email}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyDemoValue('email', demoCreds.email)}
+                      title="Copy Email ID"
+                      aria-label="Copy Email ID"
+                      className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
+                    >
+                      {copiedField === 'email' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-700" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                   </div>
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
-                      <div className="min-w-0 truncate">
-                        <span className="font-semibold text-forest-800">Email ID: </span>
-                        <span className="font-mono text-forest-950">{demoCreds.email}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => copyDemoValue('email', demoCreds.email)}
-                        title="Copy Email ID"
-                        aria-label="Copy Email ID"
-                        className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
-                      >
-                        {copiedField === 'email' ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-700" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
+                    <div className="min-w-0 truncate">
+                      <span className="font-semibold text-forest-800">Password: </span>
+                      <span className="font-mono text-forest-950">{demoCreds.password}</span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
-                      <div className="min-w-0 truncate">
-                        <span className="font-semibold text-forest-800">Password: </span>
-                        <span className="font-mono text-forest-950">{demoCreds.password}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => copyDemoValue('password', demoCreds.password)}
-                        title="Copy Password"
-                        aria-label="Copy Password"
-                        className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
-                      >
-                        {copiedField === 'password' ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-700" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyDemoValue('password', demoCreds.password)}
+                      title="Copy Password"
+                      aria-label="Copy Password"
+                      className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
+                    >
+                      {copiedField === 'password' ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-700" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                   </div>
                 </div>
-              )}
+              </div>
             </form>
           )}
 
