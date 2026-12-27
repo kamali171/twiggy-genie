@@ -28,8 +28,9 @@ _SAFE_AGENT_ERROR = "AI Genie encountered an unexpected error. Please try again.
 
 
 @router.get("/voice/capabilities")
-def voice_capabilities():
+def voice_capabilities(current_user: User = Depends(get_current_user)):
     """Return active speech recognition provider details and language coverage."""
+    del current_user
     return get_transcription_capabilities()
 
 
@@ -143,6 +144,22 @@ def list_message_feedback(
     }
 
 
+def _assert_session_owner(db: Session, user_id: str, session_id: str | None) -> None:
+    """Prevent reading or writing turns inside another user's conversation ID."""
+    if not session_id:
+        return
+    conv = db.get(Conversation, session_id)
+    if conv is not None and conv.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Access denied: conversation belongs to another account.")
+    other_turn = db.scalar(
+        select(ConversationTurn.id)
+        .where(ConversationTurn.session_id == session_id, ConversationTurn.user_id != user_id)
+        .limit(1)
+    )
+    if other_turn is not None:
+        raise HTTPException(status_code=403, detail="Access denied: conversation belongs to another account.")
+
+
 @router.post("/chat", response_model=ChatResponse)
 def chat_with_genie(
     payload: ChatRequest,
@@ -150,6 +167,7 @@ def chat_with_genie(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    _assert_session_owner(db, current_user.id, payload.session_id)
     try:
         res = agent_instance.chat(
             db=db,
@@ -161,6 +179,7 @@ def chat_with_genie(
             high_value_confirmed=payload.high_value_confirmed,
             confirmation_token=payload.confirmation_token,
             override_profile=payload.override_profile,
+            client_message_id=payload.client_message_id,
         )
         tr = res.get("trace") or {}
         if tr.get("duration_ms") is not None:
@@ -184,6 +203,7 @@ def stream_chat_with_genie(
     db: Session = Depends(get_db),
 ):
     """Stream real tool-execution events (`status`, `tool_start`, `tool_done`, `token`, `final`) over SSE."""
+    _assert_session_owner(db, current_user.id, payload.session_id)
 
     def event_stream():
         try:
@@ -197,6 +217,7 @@ def stream_chat_with_genie(
                 high_value_confirmed=payload.high_value_confirmed,
                 confirmation_token=payload.confirmation_token,
                 override_profile=payload.override_profile,
+                client_message_id=payload.client_message_id,
             ):
                 yield f"data: {json.dumps(ev, default=str)}\n\n"
         except Exception as exc:
@@ -353,10 +374,24 @@ def list_conversations(
                 ConversationTurn.session_id == c.id,
             )
         ) or 0
+        last_turn = db.scalar(
+            select(ConversationTurn)
+            .where(
+                ConversationTurn.user_id == current_user.id,
+                ConversationTurn.session_id == c.id,
+            )
+            .order_by(ConversationTurn.created_at.desc(), ConversationTurn.role.asc(), ConversationTurn.id.desc())
+            .limit(1)
+        )
+        preview_raw = (last_turn.content if last_turn else "") or ""
+        preview_clean = " ".join(preview_raw.replace("**", "").replace("`", "").split())
+        if len(preview_clean) > 120:
+            preview_clean = preview_clean[:117].rstrip() + "…"
         last_at = _to_utc(c.last_message_at)
         items.append({
             "id": c.id,
             "title": c.title or "Food Chat",
+            "last_message_preview": preview_clean,
             "message_count": int(cnt),
             "group": _conversation_group(last_at, tz_offset_minutes),
             "created_at": _to_utc(c.created_at).isoformat(),
@@ -411,7 +446,7 @@ def get_conversation_detail(
             ConversationTurn.session_id == conversation_id,
             ConversationTurn.user_id == current_user.id,
         )
-        .order_by(ConversationTurn.created_at.asc(), ConversationTurn.id.asc())
+        .order_by(ConversationTurn.created_at.asc(), ConversationTurn.role.desc(), ConversationTurn.id.asc())
     ).all()
 
     fb_rows = db.scalars(
@@ -442,6 +477,12 @@ def get_conversation_detail(
             "safetyFlags": meta.get("safety_flags") or [],
             "toolCalls": meta.get("tool_calls") or [],
             "trace": meta.get("trace") or None,
+            "llmMode": meta.get("llm_mode"),
+            "capability": meta.get("capability"),
+            "riskLevel": meta.get("risk_level"),
+            "sources": meta.get("sources") or [],
+            "groupSummary": meta.get("group_summary"),
+            "activeContext": meta.get("active_context") or {},
         })
 
     return {
@@ -477,7 +518,7 @@ def get_chat_history(
     rows = db.scalars(
         select(ConversationTurn)
         .where(ConversationTurn.session_id == session_id, ConversationTurn.user_id == current_user.id)
-        .order_by(ConversationTurn.created_at.asc())
+        .order_by(ConversationTurn.created_at.asc(), ConversationTurn.role.desc(), ConversationTurn.id.asc())
     ).all()
     return {
         "session_id": session_id,

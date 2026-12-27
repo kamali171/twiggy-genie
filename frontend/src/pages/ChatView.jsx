@@ -377,12 +377,21 @@ export default function ChatView({
   onToggleRepeat,
 }) {
   const [sessionId, setSessionId] = useState(null);
-  const [lastConversation, setLastConversation] = useState(null);
+  const [conversations, setConversations] = useState([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [isOffline, setIsOffline] = useState(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [language, setLanguage] = useState('auto');
   const [voiceReply, setVoiceReply] = useState(false);
   const hydratedUserRef = useRef(null);
+  const sendingRef = useRef(false);
+  const abortRef = useRef(null);
+  const openSeqRef = useRef(0);
 
   const activeChatKey = user?.id ? `twiggy_active_chat_${user.id}` : null;
 
@@ -436,23 +445,47 @@ export default function ChatView({
     },
   ];
 
-  const refreshLastConversation = async (excludeSessionId = sessionId) => {
-    try {
-      const res = await agentApi.latestConversation(excludeSessionId);
-      setLastConversation(res.conversation || null);
-      return res.conversation || null;
-    } catch {
-      setLastConversation(null);
+  const refreshConversations = async (currentSid = sessionId) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOffline(true);
+      setHistoryError('You appear to be offline. Reconnect to load saved chats.');
       return null;
+    }
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const res = await agentApi.listConversations(new Date().getTimezoneOffset(), 30, null);
+      const list = (res?.conversations || []).filter(
+        (c) => (c.message_count || 0) > 0 || c.id === currentSid
+      );
+      setConversations(list);
+      return list;
+    } catch {
+      setHistoryError(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'You appear to be offline. Reconnect to load saved chats.'
+          : 'Could not load chat history. Please retry.'
+      );
+      return null;
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
   const openConversation = async (convId) => {
-    if (!convId) return;
+    if (!convId) return false;
+    const seq = ++openSeqRef.current;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    sendingRef.current = false;
+    setLoading(false);
+    setLiveTrace([]);
     stopSpeech();
     setHistoryLoading(true);
+    setHistoryError('');
     try {
       const detail = await agentApi.getConversation(convId);
+      if (seq !== openSeqRef.current) return false;
       setSessionId(detail.id);
       if (activeChatKey) localStorage.setItem(activeChatKey, detail.id);
       setReactions(detail.reactions || {});
@@ -469,49 +502,77 @@ export default function ChatView({
         safetyFlags: m.safetyFlags || [],
         toolCalls: m.toolCalls || [],
         trace: m.trace || null,
+        llmMode: m.llmMode || null,
+        capability: m.capability || null,
+        riskLevel: m.riskLevel || null,
+        sources: m.sources || [],
+        groupSummary: m.groupSummary || null,
         streaming: false,
       }));
       setMessages(restored.length ? [...makeWelcomeList(), ...restored] : makeWelcomeList());
+      setInput('');
+      setHighValAck(false);
       setVoiceNote('');
       setVoiceError('');
       setTranscriptMeta(null);
+      setConfirmDeleteId(null);
       setHistoryOpen(false);
-      // Update latest previous conversation excluding the newly opened chat
-      refreshLastConversation(detail.id);
+      refreshConversations(detail.id);
+      return true;
     } catch {
-      setVoiceError('Could not load the selected conversation.');
+      if (seq === openSeqRef.current) {
+        setVoiceError('Could not load the selected conversation.');
+      }
+      return false;
     } finally {
-      setHistoryLoading(false);
+      if (seq === openSeqRef.current) {
+        setHistoryLoading(false);
+      }
     }
   };
 
-  // Restore exact active chat (or most recently active) on load/refresh — never loads all 597 records!
+  // Track browser online/offline state for reliable history UX
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOffline(false);
+      setHistoryError('');
+      refreshConversations(sessionId);
+    };
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  // Restore exact active chat (or most recently active) from PostgreSQL on load/refresh
   useEffect(() => {
     if (!user?.id || hydratedUserRef.current === user.id) return;
     hydratedUserRef.current = user.id;
     (async () => {
       if (initialPrompt) {
-        refreshLastConversation(null);
+        refreshConversations(null);
         return;
       }
       const savedId = activeChatKey ? localStorage.getItem(activeChatKey) : null;
       if (savedId === '__new__') {
         setSessionId(null);
         setMessages(makeWelcomeList());
-        refreshLastConversation(null);
+        refreshConversations(null);
         return;
       }
       if (savedId) {
-        try {
-          await openConversation(savedId);
-          return;
-        } catch {
-          /* fall through to latest */
-        }
+        const opened = await openConversation(savedId);
+        if (opened) return;
+        if (activeChatKey) localStorage.removeItem(activeChatKey);
       }
-      const latest = await refreshLastConversation(null);
-      if (latest?.id) {
-        await openConversation(latest.id);
+      const list = await refreshConversations(null);
+      const latestWithMessages = (list || []).find((c) => (c.message_count || 0) > 0);
+      if (latestWithMessages?.id) {
+        await openConversation(latestWithMessages.id);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -527,9 +588,10 @@ export default function ChatView({
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, liveTrace]);
 
-  // Clean up audio streams, timers, and speech synthesis on unmount
+  // Clean up audio streams, timers, active SSE stream, and speech synthesis on unmount
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       cleanupAudioStream();
       speechFallbackRef.current?.stop?.();
       window.speechSynthesis?.cancel();
@@ -630,7 +692,8 @@ export default function ChatView({
 
   const sendMessage = async (text, extra = {}) => {
     const trimmed = (text || '').trim();
-    if (!trimmed || loading || transcribing) return;
+    if (!trimmed || loading || sendingRef.current || transcribing) return;
+    sendingRef.current = true;
     stopSpeech();
     if (!extra.confirm_order) {
       setMessages((prev) => [...prev, { id: `user_${Date.now()}`, role: 'user', text: trimmed }]);
@@ -643,6 +706,13 @@ export default function ChatView({
     setLoading(true);
 
     const streamMsgId = `stream_${Date.now()}`;
+    const clientMessageId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `cm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setMessages((prev) => [
       ...prev,
       { role: 'assistant', id: streamMsgId, text: '', streaming: true, toolCalls: [], safetyFlags: [] },
@@ -656,10 +726,12 @@ export default function ChatView({
       const resp = await fetch(`${API_BASE_URL}/agent/chat/stream`, {
         method: 'POST',
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           message: trimmed,
           session_id: sessionId,
           language,
+          client_message_id: clientMessageId,
           ...extra,
         }),
       });
@@ -687,6 +759,10 @@ export default function ChatView({
           const ev = JSON.parse(line.slice(5).trim());
 
           if (ev.type === 'status') {
+            if (ev.session_id) {
+              setSessionId(ev.session_id);
+              if (activeChatKey) localStorage.setItem(activeChatKey, ev.session_id);
+            }
             const label = ev.status_message || `Checking ${ev.capability_label || ev.intent || ev.stage}…`;
             setMessages((prev) =>
               prev.map((m) => (m.id === streamMsgId && !m.text ? { ...m, statusMessage: label } : m))
@@ -708,7 +784,7 @@ export default function ChatView({
             if (activeChatKey && res.session_id) {
               localStorage.setItem(activeChatKey, res.session_id);
             }
-            refreshLastConversation(res.session_id);
+            refreshConversations(res.session_id);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === streamMsgId
@@ -758,13 +834,18 @@ export default function ChatView({
         }
       }
     } catch (err) {
+      if (err?.name === 'AbortError') return;
+      const offlineMsg =
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'You appear to be offline. Reconnect and retry.'
+          : err.message;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === streamMsgId
             ? {
                 id: streamMsgId,
                 role: 'assistant',
-                text: `Sorry, something went wrong reaching AI Genie: ${err.message}.`,
+                text: `Sorry, something went wrong reaching AI Genie: ${offlineMsg}.`,
                 isError: true,
                 retryPrompt: trimmed,
                 streaming: false,
@@ -773,8 +854,12 @@ export default function ChatView({
         )
       );
     } finally {
-      setLoading(false);
-      setLiveTrace([]);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+        setLiveTrace([]);
+        sendingRef.current = false;
+      }
     }
   };
 
@@ -789,20 +874,55 @@ export default function ChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPrompt]);
 
-  const handleNewChat = () => {
+  const handleNewChat = async () => {
+    const seq = ++openSeqRef.current;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    sendingRef.current = false;
+    setLoading(false);
+    setLiveTrace([]);
     stopSpeech();
     setSessionId(null);
     if (activeChatKey) localStorage.setItem(activeChatKey, '__new__');
     setReactions({});
+    setInput('');
     setTranscriptMeta(null);
     setVoiceNote('');
     setVoiceError('');
     setHighValAck(false);
+    setConfirmDeleteId(null);
     setHistoryOpen(false);
     setMessages(makeWelcomeList());
-    // Previously active conversation now becomes the latest previous conversation!
-    refreshLastConversation(null);
     inputRef.current?.focus();
+
+    try {
+      const created = await agentApi.createConversation();
+      if (seq === openSeqRef.current && created?.id) {
+        setSessionId(created.id);
+        if (activeChatKey) localStorage.setItem(activeChatKey, created.id);
+      }
+    } catch {
+      /* Offline or transient failure: first sent message creates a fresh server ID */
+    }
+    refreshConversations(null);
+  };
+
+  const handleDeleteConversation = async (convId) => {
+    if (!convId || deletingId) return;
+    setDeletingId(convId);
+    setHistoryError('');
+    try {
+      await agentApi.deleteConversation(convId);
+      setConversations((prev) => prev.filter((c) => c.id !== convId));
+      setConfirmDeleteId(null);
+      if (convId === sessionId) {
+        await handleNewChat();
+      }
+    } catch {
+      setHistoryError('Could not delete conversation. Please try again.');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const handleCartInlineMutate = async (payload) => {
@@ -1020,10 +1140,12 @@ export default function ChatView({
             <button
               type="button"
               onClick={() => {
-                refreshLastConversation(sessionId);
-                setHistoryOpen((v) => !v);
+                const next = !historyOpen;
+                setHistoryOpen(next);
+                setConfirmDeleteId(null);
+                if (next) refreshConversations(sessionId);
               }}
-              title="Open Last Chat"
+              title="Open Chat History"
               className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
                 historyOpen ? 'bg-limeaccent-400 text-forest-950' : 'bg-white/10 text-cream-50 hover:bg-white/20'
               }`}
@@ -1043,61 +1165,169 @@ export default function ChatView({
           </div>
         </div>
 
-        {/* Compact Single Previous Chat Panel (ONLY the most recently active previous conversation) */}
+        {/* Full Persistent Chat History Panel */}
         {historyOpen && (
-          <div className="border-b border-forest-900/10 bg-cream-100/95 px-4 py-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-forest-900">
-                Last Previous Chat
-              </span>
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(false)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-forest-900 hover:bg-cream-200"
-                aria-label="Close Last Chat panel"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {historyLoading ? (
-              <div className="text-xs text-forest-800/70 py-1.5">Loading conversation…</div>
-            ) : !lastConversation ? (
-              <div className="text-xs text-forest-800/65 py-1.5 italic">
-                No previous conversation found. Your older chats stay safely saved in the database.
+          <div className="shrink-0 border-b border-forest-900/10 bg-cream-100/95 px-4 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-forest-900">
+                  Chat History
+                </span>
+                {isOffline && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                    Offline
+                  </span>
+                )}
               </div>
-            ) : (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-forest-900/10 bg-white px-4 py-3 shadow-sm">
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <MessageSquare className="h-3.5 w-3.5 shrink-0 text-forest-700" />
-                    <span className="truncate text-xs font-bold text-forest-950">
-                      {lastConversation.title}
-                    </span>
-                  </div>
-                  {lastConversation.last_message_preview && (
-                    <p className="truncate text-[11px] text-forest-800/75 pl-5">
-                      {lastConversation.last_message_preview}
-                    </p>
-                  )}
-                  <div className="text-[10px] text-forest-700/70 pl-5">
-                    Updated{' '}
-                    {new Date(lastConversation.last_message_at || lastConversation.updated_at).toLocaleString('en-IN', {
-                      day: '2-digit',
-                      month: 'short',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                    {' • '}
-                    {lastConversation.message_count} message{lastConversation.message_count === 1 ? '' : 's'}
-                  </div>
-                </div>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => openConversation(lastConversation.id)}
-                  className="btn-primary !py-1.5 !px-4 !text-xs shrink-0"
+                  onClick={() => refreshConversations(sessionId)}
+                  className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-forest-900 hover:bg-cream-200 border border-forest-900/10"
+                  aria-label="Refresh chat history"
                 >
-                  Open Chat
+                  <RotateCcw className="h-3 w-3" />
+                  Refresh
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteId(null);
+                    setHistoryOpen(false);
+                  }}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-forest-900 hover:bg-cream-200"
+                  aria-label="Close Chat History panel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {historyError && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                <span>{historyError}</span>
+                <button
+                  type="button"
+                  onClick={() => refreshConversations(sessionId)}
+                  className="shrink-0 font-bold underline hover:text-amber-950"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {historyLoading && conversations.length === 0 ? (
+              <div className="flex items-center gap-2 text-xs text-forest-800/70 py-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading your conversations…
+              </div>
+            ) : conversations.length === 0 ? (
+              <div className="text-xs text-forest-800/65 py-2 italic">
+                No previous conversations yet. Your chats are automatically saved to your account.
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto pr-1 space-y-2">
+                {['Today', 'Yesterday', 'Previous 7 Days', 'Earlier'].map((groupName) => {
+                  const groupItems = conversations.filter((c) => (c.group || 'Earlier') === groupName);
+                  if (!groupItems.length) return null;
+                  return (
+                    <div key={groupName} className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-forest-700/70 px-1">
+                        {groupName}
+                      </div>
+                      {groupItems.map((conv) => {
+                        const isActive = conv.id === sessionId;
+                        const isConfirming = confirmDeleteId === conv.id;
+                        const isDeleting = deletingId === conv.id;
+                        return (
+                          <div
+                            key={conv.id}
+                            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 shadow-sm transition ${
+                              isActive
+                                ? 'border-forest-700/40 bg-limeaccent-400/15'
+                                : 'border-forest-900/10 bg-white hover:border-forest-800/25'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openConversation(conv.id)}
+                              className="min-w-0 flex-1 text-left space-y-0.5"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-forest-700" />
+                                <span className="truncate text-xs font-bold text-forest-950">
+                                  {conv.title || 'Food Chat'}
+                                </span>
+                                {isActive && (
+                                  <span className="shrink-0 rounded-full bg-forest-900 px-1.5 py-0.5 text-[9px] font-semibold text-limeaccent-300">
+                                    Active
+                                  </span>
+                                )}
+                              </div>
+                              {conv.last_message_preview && (
+                                <p className="truncate text-[11px] text-forest-800/75 pl-5">
+                                  {conv.last_message_preview}
+                                </p>
+                              )}
+                              <div className="text-[10px] text-forest-700/70 pl-5">
+                                {new Date(conv.last_message_at || conv.updated_at).toLocaleString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                                {' • '}
+                                {conv.message_count} message{conv.message_count === 1 ? '' : 's'}
+                              </div>
+                            </button>
+
+                            <div className="flex shrink-0 items-center justify-end gap-1.5">
+                              {isConfirming ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isDeleting}
+                                    onClick={() => handleDeleteConversation(conv.id)}
+                                    className="rounded-full bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                                  >
+                                    {isDeleting ? 'Deleting…' : 'Delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isDeleting}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded-full border border-forest-900/15 bg-white px-2.5 py-1 text-[10px] font-semibold text-forest-900 hover:bg-cream-200"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openConversation(conv.id)}
+                                    className="rounded-full bg-forest-900 px-3 py-1 text-[10px] font-semibold text-cream-50 hover:bg-forest-800"
+                                  >
+                                    Open
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(conv.id)}
+                                    title="Delete conversation"
+                                    aria-label={`Delete ${conv.title || 'conversation'}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-rose-200 bg-white text-rose-700 hover:bg-rose-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

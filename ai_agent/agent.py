@@ -6,7 +6,7 @@ import json
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Generator
 
 from sqlalchemy import delete, select
@@ -53,7 +53,7 @@ class TwiggyGenieAgent:
         rows = db.scalars(
             select(ConversationTurn)
             .where(ConversationTurn.session_id == session_id, ConversationTurn.user_id == user_id)
-            .order_by(ConversationTurn.created_at.desc())
+            .order_by(ConversationTurn.created_at.desc(), ConversationTurn.role.asc(), ConversationTurn.id.desc())
             .limit(limit)
         ).all()
         ordered = list(reversed(rows))
@@ -125,7 +125,59 @@ class TwiggyGenieAgent:
         memory["shown_dish_ids"] = shown[-40:]
         return history, memory
 
-    def _persist_turn(self, db: Session, sid: str, user_id: str, message: str, result: dict[str, Any]) -> str:
+    def _persist_turn(
+        self,
+        db: Session,
+        sid: str,
+        user_id: str,
+        message: str,
+        result: dict[str, Any],
+        client_message_id: str | None = None,
+    ) -> str:
+        conv = db.get(Conversation, sid)
+        if conv is not None and conv.user_id != user_id:
+            raise PermissionError("Conversation belongs to a different user.")
+        if conv is None:
+            foreign_turn = db.scalar(
+                select(ConversationTurn.id)
+                .where(ConversationTurn.session_id == sid, ConversationTurn.user_id != user_id)
+                .limit(1)
+            )
+            if foreign_turn is not None:
+                raise PermissionError("Conversation belongs to a different user.")
+
+        # Idempotency guard: prevent duplicate turns when the client retries the same message.
+        cmid = (client_message_id or "").strip() or None
+        if cmid:
+            recent_user_turns = db.scalars(
+                select(ConversationTurn)
+                .where(
+                    ConversationTurn.session_id == sid,
+                    ConversationTurn.user_id == user_id,
+                    ConversationTurn.role == "user",
+                )
+                .order_by(ConversationTurn.created_at.desc(), ConversationTurn.id.desc())
+                .limit(20)
+            ).all()
+            for existing in recent_user_turns:
+                try:
+                    emeta = json.loads(existing.metadata_json or "{}")
+                except Exception:
+                    emeta = {}
+                if emeta.get("client_message_id") == cmid:
+                    paired_asst = db.scalar(
+                        select(ConversationTurn.id)
+                        .where(
+                            ConversationTurn.session_id == sid,
+                            ConversationTurn.user_id == user_id,
+                            ConversationTurn.role == "assistant",
+                            ConversationTurn.created_at >= existing.created_at,
+                        )
+                        .order_by(ConversationTurn.created_at.asc(), ConversationTurn.id.asc())
+                        .limit(1)
+                    )
+                    return paired_asst or existing.id
+
         compact_recs = [
             {
                 "id": d["id"],
@@ -145,25 +197,28 @@ class TwiggyGenieAgent:
         preview = result.get("order_preview")
         pending_cid = preview.get("confirmation_id") if preview else None
         assistant_msg_id = str(uuid.uuid4())
-        now = datetime.now(timezone.utc)
+        user_now = datetime.now(timezone.utc)
+        assistant_now = user_now + timedelta(microseconds=1000)
 
-        conv = db.get(Conversation, sid)
         if conv is None:
             conv = Conversation(
                 id=sid,
                 user_id=user_id,
                 title=_generate_conversation_title(message),
-                created_at=now,
-                updated_at=now,
-                last_message_at=now,
+                created_at=user_now,
+                updated_at=assistant_now,
+                last_message_at=assistant_now,
             )
             db.add(conv)
         else:
-            if conv.user_id == user_id:
-                if not conv.title or conv.title == "New Chat":
-                    conv.title = _generate_conversation_title(message)
-                conv.updated_at = now
-                conv.last_message_at = now
+            if not conv.title or conv.title == "New Chat":
+                conv.title = _generate_conversation_title(message)
+            conv.updated_at = assistant_now
+            conv.last_message_at = assistant_now
+
+        user_meta: dict[str, Any] = {"detected_language": result.get("detected_language")}
+        if cmid:
+            user_meta["client_message_id"] = cmid
 
         db.add_all([
             ConversationTurn(
@@ -172,8 +227,8 @@ class TwiggyGenieAgent:
                 user_id=user_id,
                 role="user",
                 content=message,
-                metadata_json=json.dumps({"detected_language": result.get("detected_language")}),
-                created_at=now,
+                metadata_json=json.dumps(user_meta),
+                created_at=user_now,
             ),
             ConversationTurn(
                 id=assistant_msg_id,
@@ -185,6 +240,7 @@ class TwiggyGenieAgent:
                     {
                         "intent": result.get("intent"),
                         "detected_language": result.get("detected_language"),
+                        "llm_mode": result.get("llm_mode"),
                         "safety_flags": result.get("safety_flags", []),
                         "tool_calls": result.get("tool_calls", []),
                         "recommendations": result.get("recommendations") or [],
@@ -204,7 +260,7 @@ class TwiggyGenieAgent:
                     },
                     default=str,
                 ),
-                created_at=now,
+                created_at=assistant_now,
             ),
         ])
         db.commit()
@@ -251,6 +307,7 @@ class TwiggyGenieAgent:
         confirmation_token: str | None = None,
         override_profile: dict[str, Any] | None = None,
         force_provider: str | None = None,
+        client_message_id: str | None = None,
     ) -> dict[str, Any]:
         sid = session_id or f"sess_{uuid.uuid4().hex[:12]}"
         profile = user_to_profile_dict(user)
@@ -273,7 +330,7 @@ class TwiggyGenieAgent:
             "started_at": time.perf_counter(),
         }
         result = self._graph.invoke(initial_state)
-        msg_id = self._persist_turn(db, sid, user.id, message, result)
+        msg_id = self._persist_turn(db, sid, user.id, message, result, client_message_id=client_message_id)
         return self._format_response(sid, result, message_id=msg_id)
 
     def stream_chat(
@@ -288,6 +345,7 @@ class TwiggyGenieAgent:
         confirmation_token: str | None = None,
         override_profile: dict[str, Any] | None = None,
         force_provider: str | None = None,
+        client_message_id: str | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         sid = session_id or f"sess_{uuid.uuid4().hex[:12]}"
         profile = user_to_profile_dict(user)
@@ -324,6 +382,7 @@ class TwiggyGenieAgent:
         yield {
             "type": "status",
             "stage": "intent",
+            "session_id": sid,
             "intent": state["intent"],
             "capability": cap.name,
             "capability_label": cap.label,
@@ -365,7 +424,7 @@ class TwiggyGenieAgent:
         respond_ms = round((time.perf_counter() - t0) * 1000, 1)
 
         t0 = time.perf_counter()
-        msg_id = self._persist_turn(db, sid, user.id, message, state)
+        msg_id = self._persist_turn(db, sid, user.id, message, state, client_message_id=client_message_id)
         persist_ms = round((time.perf_counter() - t0) * 1000, 1)
 
         trace = dict(state.get("trace") or {})

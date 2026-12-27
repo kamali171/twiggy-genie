@@ -284,6 +284,7 @@ class CancelOrderRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     session_id: str | None = None
+    client_message_id: str | None = Field(default=None, max_length=64)
     language: str = "en-IN"
     confirm_order: bool = False
     high_value_confirmed: bool = False

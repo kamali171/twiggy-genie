@@ -26,11 +26,40 @@ import OrderConfirmationView from './pages/OrderConfirmationView';
 import OrderTrackingView from './pages/OrderTrackingView';
 import ProfileView from './pages/ProfileView';
 
+const PUBLIC_AUTH_PATHS = new Set(['/login', '/signup', '/register', '/forgot-password', '/reset-password']);
+
+const VIEW_TO_PATH = {
+  home: '/',
+  chat: '/chat',
+  discover: '/discover',
+  groups: '/group-food-share',
+  menu: '/menu',
+  recommendations: '/recommendations',
+  repeat: '/repeat',
+  cart: '/cart',
+  orders: '/orders',
+  profile: '/profile',
+};
+
+function pathToView(pathname) {
+  const p = (pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+  if (p === '/chat') return 'chat';
+  if (p === '/discover' || p === '/restaurants') return 'discover';
+  if (p.startsWith('/group-food-share') || p === '/groups') return 'groups';
+  if (p === '/menu') return 'menu';
+  if (p === '/recommendations') return 'recommendations';
+  if (p === '/repeat' || p === '/repeat-foods') return 'repeat';
+  if (p === '/cart') return 'cart';
+  if (p === '/orders') return 'orders';
+  if (p === '/profile') return 'profile';
+  return null;
+}
+
 export default function App() {
   const [view, setView] = useState(() => {
     try {
-      const p = (window.location.pathname || '').toLowerCase();
-      if (p.startsWith('/group-food-share')) return 'groups';
+      const fromPath = pathToView(window.location.pathname);
+      if (fromPath) return fromPath;
       const saved = sessionStorage.getItem('twiggy_active_view');
       const allowed = new Set(['home', 'chat', 'discover', 'groups', 'menu', 'recommendations', 'repeat', 'cart', 'orders', 'profile']);
       return saved && allowed.has(saved) ? saved : 'home';
@@ -38,19 +67,6 @@ export default function App() {
       return 'home';
     }
   });
-  useEffect(() => {
-    try {
-      if (view && view !== 'confirm') sessionStorage.setItem('twiggy_active_view', view);
-      const p = (window.location.pathname || '').toLowerCase();
-      if (view === 'groups' && !p.startsWith('/group-food-share')) {
-        window.history.replaceState({}, '', '/group-food-share');
-      } else if (view !== 'groups' && p.startsWith('/group-food-share')) {
-        window.history.replaceState({}, '', '/');
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [view]);
   const [stats, setStats] = useState(null);
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -133,6 +149,34 @@ export default function App() {
     setRepeatFoods(Array.isArray(rf) ? rf : []);
   };
 
+  // Sync active protected route URL ONLY after authentication is verified (prevents redirect loops & leaking views before login)
+  useEffect(() => {
+    if (authChecking || !user) return;
+    try {
+      if (view && view !== 'confirm') {
+        sessionStorage.setItem('twiggy_active_view', view);
+        const targetPath = VIEW_TO_PATH[view] || '/';
+        const currentPath = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+        if (currentPath !== targetPath && !PUBLIC_AUTH_PATHS.has(currentPath)) {
+          window.history.replaceState({}, '', targetPath);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [view, user, authChecking]);
+
+  // Keep browser Back/Forward aligned with authenticated views
+  useEffect(() => {
+    if (authChecking || !user) return;
+    const onPopState = () => {
+      const next = pathToView(window.location.pathname);
+      setView(next || 'home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user, authChecking]);
+
   // Strict startup auth check — NEVER auto-login or fall back to any demo user!
   useEffect(() => {
     let cancelled = false;
@@ -143,8 +187,8 @@ export default function App() {
           clearAllUserState();
           setAuthChecking(false);
           try {
-            const p = (window.location.pathname || '').toLowerCase();
-            if (!['/login', '/signup', '/register', '/forgot-password', '/reset-password'].includes(p)) {
+            const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+            if (!PUBLIC_AUTH_PATHS.has(p)) {
               window.history.replaceState({}, '', '/login');
             }
           } catch {
@@ -158,8 +202,9 @@ export default function App() {
         if (cancelled) return;
         await loadAuthenticatedData(me);
         try {
-          const p = (window.location.pathname || '').toLowerCase();
-          if (['/login', '/signup', '/register', '/forgot-password', '/reset-password'].includes(p)) {
+          const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+          if (PUBLIC_AUTH_PATHS.has(p)) {
+            setView('home');
             window.history.replaceState({}, '', '/');
           }
         } catch {
@@ -171,7 +216,10 @@ export default function App() {
           clearAllUserState();
           setAuthBanner('Your session expired. Please log in again.');
           try {
-            window.history.replaceState({}, '', '/login');
+            const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+            if (!PUBLIC_AUTH_PATHS.has(p)) {
+              window.history.replaceState({}, '', '/login');
+            }
           } catch {
             /* ignore */
           }
@@ -193,7 +241,10 @@ export default function App() {
       clearAllUserState();
       setAuthBanner('Your session has expired. Please log in again.');
       try {
-        window.history.replaceState({}, '', '/login');
+        const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+        if (!PUBLIC_AUTH_PATHS.has(p)) {
+          window.history.replaceState({}, '', '/login');
+        }
       } catch {
         /* ignore */
       }

@@ -56,11 +56,8 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [devCode, setDevCode] = useState('');
 
-  // Permanently displayed demo login credentials (also synced from backend when enabled)
-  const [demoCreds, setDemoCreds] = useState({
-    email: 'demo@twiggygenie.ai',
-    password: 'TwiggyDemo!2026',
-  });
+  // Display demo login credentials ONLY when explicitly enabled by the backend (dev/demo mode only)
+  const [demoCreds, setDemoCreds] = useState(null);
   const [copiedField, setCopiedField] = useState(null);
 
   useEffect(() => {
@@ -69,10 +66,12 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
       .then((res) => {
         if (res?.enabled && res.email && res.password) {
           setDemoCreds({ email: res.email, password: res.password });
+        } else {
+          setDemoCreds(null);
         }
       })
       .catch(() => {
-        /* keep default demo credentials displayed */
+        setDemoCreds(null);
       });
   }, []);
 
@@ -99,7 +98,11 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
       reset: '/reset-password',
     };
     try {
-      window.history.replaceState({}, '', pathMap[mode] || '/login');
+      const target = pathMap[mode] || '/login';
+      const cur = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+      if (cur !== target) {
+        window.history.replaceState({}, '', target);
+      }
     } catch {
       /* ignore */
     }
@@ -461,7 +464,8 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
                 </button>
               </p>
 
-              {/* Permanent Demo Login Credentials Card */}
+              {/* Demo Login Credentials Card (rendered ONLY when backend enables dev/demo mode) */}
+              {demoCreds && (
               <div className="mt-2.5 rounded-2xl border border-limeaccent-400/60 bg-limeaccent-400/10 p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-forest-950">Demo Login</span>
@@ -510,6 +514,7 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
                   </div>
                 </div>
               </div>
+              )}
             </form>
           )}
 

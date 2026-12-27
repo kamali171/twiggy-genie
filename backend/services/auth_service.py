@@ -150,8 +150,9 @@ def create_password_reset_code(db: Session, email: str) -> dict:
         "ok": True,
         "message": "If an account exists for that email, a 6-digit password reset code has been generated (valid for 15 minutes).",
     }
-    # Local development helper when SMTP is not configured
-    if os.getenv("ENV", "development").lower() != "production":
+    # Local development helper when SMTP is not configured (never leak in production)
+    app_env = os.getenv("APP_ENV", os.getenv("ENV", "development")).strip().lower()
+    if app_env != "production":
         resp["dev_reset_code"] = code
         resp["note"] = "Local dev mode (no SMTP server configured): use the code above to complete password reset."
     return resp
