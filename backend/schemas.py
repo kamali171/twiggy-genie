@@ -69,6 +69,7 @@ class UserProfileResponse(BaseModel):
     allergens: list[str]
     default_budget: float
     preferred_spice: int
+    is_demo: bool = False
 
 
 class AuthResponse(BaseModel):

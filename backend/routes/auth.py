@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.config import APP_ENV, DEMO_USER_EMAIL, DEMO_USER_PASSWORD
+from backend.config import DEMO_USER_EMAIL, DEMO_USER_PASSWORD, PUBLIC_DEMO_ENABLED
 from backend.database import get_db
 from backend.models import User
 from backend.schemas import (
@@ -26,6 +28,7 @@ from backend.services.auth_service import (
     register_user,
     reset_password_with_code,
     user_to_profile_dict,
+    verify_password,
 )
 from backend.services.safety import CITY_COORDS, normalize_allergens
 
@@ -64,14 +67,35 @@ def login(payload: UserLoginRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/demo-credentials")
-def get_demo_credentials():
-    """Return configured demo account credentials ONLY in development/demo mode."""
-    if APP_ENV.strip().lower() not in {"development", "dev", "demo", "local"}:
-        return {"enabled": False}
+def get_demo_credentials(db: Session = Depends(get_db)):
+    """Return dedicated public demo credentials when enabled and verified present in the database."""
+    if not PUBLIC_DEMO_ENABLED:
+        return {
+            "enabled": False,
+            "message": "Public demo login is currently disabled. Please create an account to explore Twiggy Genie.",
+        }
+
+    demo_email = (DEMO_USER_EMAIL or "").strip().lower()
+    admin_emails = {e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()}
+    if not demo_email or not DEMO_USER_PASSWORD or demo_email in admin_emails:
+        return {
+            "enabled": False,
+            "message": "Demo account is temporarily unavailable. Please create an account to explore Twiggy Genie.",
+        }
+
+    demo_user = db.scalar(select(User).where(User.email == demo_email))
+    if not demo_user or not verify_password(DEMO_USER_PASSWORD, demo_user.password_hash):
+        return {
+            "enabled": False,
+            "message": "Demo account is temporarily unavailable. Please create an account or try again later.",
+        }
+
     return {
         "enabled": True,
-        "email": DEMO_USER_EMAIL,
+        "email": demo_email,
         "password": DEMO_USER_PASSWORD,
+        "label": "Shared Demo Account",
+        "notice": "Shared public demo account with sample data. Admin access and sensitive account changes are disabled.",
     }
 
 

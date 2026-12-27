@@ -56,23 +56,53 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [devCode, setDevCode] = useState('');
 
-  // Display demo login credentials ONLY when explicitly enabled by the backend (dev/demo mode only)
-  const [demoCreds, setDemoCreds] = useState(null);
+  // Fetch public demo account availability from backend (works in both dev & production)
+  const [demoState, setDemoState] = useState({ loading: true, enabled: false, email: '', password: '', label: 'Shared Demo Account', notice: '', message: '' });
   const [copiedField, setCopiedField] = useState(null);
 
   useEffect(() => {
+    let cancelled = false;
     authApi
       .demoCredentials()
       .then((res) => {
+        if (cancelled) return;
         if (res?.enabled && res.email && res.password) {
-          setDemoCreds({ email: res.email, password: res.password });
+          setDemoState({
+            loading: false,
+            enabled: true,
+            email: res.email,
+            password: res.password,
+            label: res.label || 'Shared Demo Account',
+            notice: res.notice || 'Explore freely with sample data. Admin access and sensitive account changes are disabled.',
+            message: '',
+          });
         } else {
-          setDemoCreds(null);
+          setDemoState({
+            loading: false,
+            enabled: false,
+            email: '',
+            password: '',
+            label: 'Shared Demo Account',
+            notice: '',
+            message: res?.message || 'Demo account is temporarily unavailable. Please create an account to explore Twiggy Genie.',
+          });
         }
       })
       .catch(() => {
-        setDemoCreds(null);
+        if (cancelled) return;
+        setDemoState({
+          loading: false,
+          enabled: false,
+          email: '',
+          password: '',
+          label: 'Shared Demo Account',
+          notice: '',
+          message: 'Unable to check demo account status right now. Please try again or create an account.',
+        });
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const copyDemoValue = async (field, value) => {
@@ -464,57 +494,73 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
                 </button>
               </p>
 
-              {/* Demo Login Credentials Card (rendered ONLY when backend enables dev/demo mode) */}
-              {demoCreds && (
+              {/* Always-visible Demo Login Card (fetches live availability from backend in dev & production) */}
               <div className="mt-2.5 rounded-2xl border border-limeaccent-400/60 bg-limeaccent-400/10 p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-forest-950">Demo Login</span>
                   <span className="rounded-full bg-forest-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-limeaccent-300">
-                    Demo Account
+                    {demoState.label || 'Shared Demo Account'}
                   </span>
                 </div>
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
-                    <div className="min-w-0 truncate">
-                      <span className="font-semibold text-forest-800">Email ID: </span>
-                      <span className="font-mono text-forest-950">{demoCreds.email}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => copyDemoValue('email', demoCreds.email)}
-                      title="Copy Email ID"
-                      aria-label="Copy Email ID"
-                      className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
-                    >
-                      {copiedField === 'email' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                {demoState.loading ? (
+                  <div className="flex items-center gap-2 py-2 text-xs text-forest-800/80">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Checking demo account availability…
                   </div>
-                  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
-                    <div className="min-w-0 truncate">
-                      <span className="font-semibold text-forest-800">Password: </span>
-                      <span className="font-mono text-forest-950">{demoCreds.password}</span>
+                ) : demoState.enabled ? (
+                  <>
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
+                        <div className="min-w-0 truncate">
+                          <span className="font-semibold text-forest-800">Email ID: </span>
+                          <span className="font-mono text-forest-950">{demoState.email}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => copyDemoValue('email', demoState.email)}
+                          title="Copy Email ID"
+                          aria-label="Copy Email ID"
+                          className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
+                        >
+                          {copiedField === 'email' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-700" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white/80 px-3 py-1.5 border border-forest-900/10">
+                        <div className="min-w-0 truncate">
+                          <span className="font-semibold text-forest-800">Password: </span>
+                          <span className="font-mono text-forest-950">{demoState.password}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => copyDemoValue('password', demoState.password)}
+                          title="Copy Password"
+                          aria-label="Copy Password"
+                          className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
+                        >
+                          {copiedField === 'password' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-700" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => copyDemoValue('password', demoCreds.password)}
-                      title="Copy Password"
-                      aria-label="Copy Password"
-                      className="shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg text-forest-800 hover:bg-forest-900/10 transition"
-                    >
-                      {copiedField === 'password' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                    {demoState.notice && (
+                      <p className="text-[10px] leading-snug text-forest-800/80 pt-0.5">
+                        {demoState.notice}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-amber-300/80 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900">
+                    {demoState.message}
                   </div>
-                </div>
+                )}
               </div>
-              )}
             </form>
           )}
 

@@ -14,9 +14,19 @@ from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.config import DEMO_USER_EMAIL
 from backend.database import get_db
 from backend.models import AccountVerification, Cart, User
 from backend.services.safety import CITY_COORDS, normalize_allergens
+
+
+def is_demo_account(user: User | None) -> bool:
+    """Identify the shared public demo account (never granted admin or destructive account access)."""
+    if user is None:
+        return False
+    email = (getattr(user, "email", None) or "").strip().lower()
+    demo_email = (os.getenv("DEMO_USER_EMAIL") or DEMO_USER_EMAIL or "").strip().lower()
+    return bool((demo_email and email == demo_email) or getattr(user, "id", None) == "user-demo-001")
 
 
 def hash_password(password: str) -> str:
@@ -61,6 +71,7 @@ def user_to_profile_dict(user: User) -> dict:
         "allergens": json.loads(user.allergens_json or "[]"),
         "default_budget": float(user.default_budget),
         "preferred_spice": int(user.preferred_spice),
+        "is_demo": is_demo_account(user),
     }
 
 
@@ -121,7 +132,13 @@ def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
 
 
 def logout_user(db: Session, user: User) -> None:
-    """Invalidate the user's active API token so it cannot be reused after logout."""
+    """Invalidate active API token on logout for normal users.
+
+    For the shared public demo account, keep the DB token active so one visitor logging out
+    does not kick out other evaluators browsing concurrently; the client clears local storage.
+    """
+    if is_demo_account(user):
+        return
     user.api_token = f"revoked_{generate_token()}"
     db.commit()
 
@@ -130,7 +147,7 @@ def create_password_reset_code(db: Session, email: str) -> dict:
     """Create an expiring hashed reset code in AccountVerification (reuses existing table)."""
     clean_email = email.strip().lower()
     user = db.scalar(select(User).where(User.email == clean_email))
-    if not user:
+    if not user or is_demo_account(user):
         return {"ok": True, "message": "If an account exists for that email, a reset code has been generated."}
     code = f"{secrets.randbelow(900000) + 100000}"
     expires = datetime.now(timezone.utc) + timedelta(minutes=15)
@@ -162,7 +179,7 @@ def reset_password_with_code(db: Session, email: str, code: str, new_password: s
     """Verify expiring reset code, update password hash, and invalidate old session tokens."""
     clean_email = email.strip().lower()
     user = db.scalar(select(User).where(User.email == clean_email))
-    if not user:
+    if not user or is_demo_account(user):
         raise ValueError("Invalid email or reset code.")
     records = db.scalars(
         select(AccountVerification)

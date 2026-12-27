@@ -134,6 +134,11 @@ export default function Navbar({ view, setView, cartCount, repeatCount = 0, user
             <span className="hidden sm:inline max-w-[90px] truncate">
               {user?.name?.split(' ')[0] || 'Profile'}
             </span>
+            {user?.is_demo && (
+              <span className="rounded-full bg-limeaccent-400 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-forest-950">
+                Demo
+              </span>
+            )}
           </button>
         </div>
       </div>

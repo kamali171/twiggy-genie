@@ -115,8 +115,9 @@ BASE_DELIVERY_FEE = float(os.getenv("BASE_DELIVERY_FEE", "30.0"))
 FREE_DELIVERY_THRESHOLD = float(os.getenv("FREE_DELIVERY_THRESHOLD", "500.0"))
 HIGH_VALUE_ORDER_THRESHOLD = float(os.getenv("HIGH_VALUE_ORDER_THRESHOLD", "2000.0"))
 
-# Default demo user credentials (for smooth local onboarding)
-DEMO_USER_EMAIL = "demo@twiggygenie.ai"
-DEMO_USER_NAME = "Aarav Nair"
-DEMO_USER_PASSWORD = "TwiggyDemo!2026"
-DEMO_USER_CITY = "Bengaluru"
+# Public shared demo account credentials (evaluators & testers can explore safely without signing up)
+PUBLIC_DEMO_ENABLED = os.getenv("PUBLIC_DEMO_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
+DEMO_USER_EMAIL = os.getenv("DEMO_USER_EMAIL", "demo@twiggygenie.ai").strip().lower()
+DEMO_USER_NAME = os.getenv("DEMO_USER_NAME", "Aarav Nair").strip()
+DEMO_USER_PASSWORD = os.getenv("DEMO_USER_PASSWORD", "TwiggyDemo!2026")
+DEMO_USER_CITY = os.getenv("DEMO_USER_CITY", "Bengaluru").strip()

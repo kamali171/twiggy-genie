@@ -26,6 +26,7 @@ from backend.services import spending_service as ss
 from backend.services.auth_service import (
     get_current_user,
     hash_password,
+    is_demo_account,
     user_to_profile_dict,
     verify_password,
 )
@@ -284,6 +285,11 @@ def update_account_profile(
     if payload.email is not None:
         clean_email = payload.email.strip().lower()
         if clean_email != current_user.email:
+            if is_demo_account(current_user):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Email changes are disabled on the shared demo account.",
+                )
             exists = db.scalar(select(User).where(User.email == clean_email, User.id != current_user.id))
             if exists:
                 raise HTTPException(status_code=409, detail="That email address is already registered.")
@@ -300,6 +306,11 @@ def update_account_profile(
     if payload.phone is not None:
         clean_phone = payload.phone.strip()
         if clean_phone != (current_user.phone or ""):
+            if is_demo_account(current_user):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Phone number changes are disabled on the shared demo account.",
+                )
             if clean_phone:
                 code = _create_otp(db, current_user.id, "phone", clean_phone)
                 current_user.pending_phone = clean_phone
@@ -370,6 +381,11 @@ async def upload_profile_photo(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if is_demo_account(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Profile photo changes are disabled on the shared demo account.",
+        )
     ctype = (photo.content_type or "").lower()
     ext = ALLOWED_IMAGE_TYPES.get(ctype)
     if not ext:
@@ -421,6 +437,11 @@ def change_password(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if is_demo_account(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Password changes are disabled on the shared demo account.",
+        )
     if not verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
     if payload.new_password == payload.current_password:

@@ -28,7 +28,7 @@ from ai_agent.knowledge_base import (
 )
 from backend.database import get_db
 from backend.models import AIEvalRun, AIUnansweredQuestion, KnowledgeChunk, KnowledgeDocument, User
-from backend.services.auth_service import get_current_user
+from backend.services.auth_service import get_current_user, is_demo_account
 
 router = APIRouter(prefix="/api/admin/ai", tags=["Admin AI & Knowledge"])
 
@@ -42,6 +42,11 @@ def require_admin(
     current_user: User = Depends(get_current_user),
     x_admin_key: str | None = Header(default=None),
 ) -> User:
+    if is_demo_account(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator access is disabled for the shared demo account.",
+        )
     configured_key = (os.getenv("ADMIN_API_KEY") or "").strip()
     if configured_key and x_admin_key and hmac.compare_digest(x_admin_key.strip(), configured_key):
         return current_user
