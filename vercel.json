@@ -1,39 +1,43 @@
-
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "services": {
-    "frontend": {
-      "root": "frontend/"
-    },
-    "backend": {
-      "root": "backend/",
-      "entrypoint": "main:app"
+  "installCommand": "cd frontend && npm ci",
+  "buildCommand": "cd frontend && npm run build",
+  "outputDirectory": "frontend/dist",
+  "framework": null,
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{backend/**,mcp_server/**,ai_agent/**,data/restaurants.json,data/dishes.json,data/intents.json,data/dish_images.json,data/restaurant_images.json}",
+      "excludeFiles": "{frontend/**,tests/**,docs/**,evals/**,twiggy_genie_v1/**,data/uploads/**,data/*.db,**/*.db,**/*.sqlite*,**/*.pyc,**/__pycache__/**,backend/.venv/**,.venv/**}"
     }
   },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": {
-        "service": "backend"
-      }
+      "destination": "/api/index.py"
     },
     {
       "source": "/mcp",
-      "destination": {
-        "service": "backend"
-      }
+      "destination": "/api/index.py"
     },
     {
       "source": "/mcp/(.*)",
-      "destination": {
-        "service": "backend"
-      }
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/docs",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/redoc",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "/api/index.py"
     },
     {
       "source": "/(.*)",
-      "destination": {
-        "service": "frontend"
-      }
+      "destination": "/index.html"
     }
   ]
 }

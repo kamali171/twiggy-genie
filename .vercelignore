@@ -1,0 +1,30 @@
+# Exclude local environments, secrets, backups, and non-runtime artifacts from Vercel builds
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+.neon
+
+.venv/
+backend/.venv/
+node_modules/
+frontend/node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local SQLite databases, backups, and runtime uploads
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+data/uploads/
+
+# Non-runtime directories
+tests/
+docs/
+evals/
+twiggy_genie_v1/
