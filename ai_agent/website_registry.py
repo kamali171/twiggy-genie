@@ -60,6 +60,13 @@ FEATURE_REGISTRY: dict[str, dict[str, Any]] = {
         "actions": ["Switch between Restaurants and Food & Dishes tabs", "Filter restaurants by name, city, cuisine, rating, open now, and distance", "Filter dishes by name, restaurant, city, Veg/Non-Veg, cuisine, dual-handle price slider (Below/Above/Between/Exact), spice level, prep time, rating, and allergens to avoid", "Click a restaurant card to open its dedicated menu page"],
         "rules": ["Restaurant filters and food filters stay independent", "Distance is shown only when your saved coordinates exist"],
     },
+    "group_food_share": {
+        "title": "Group Food Share",
+        "location": "Top navigation → Group Food Share (/group-food-share)",
+        "summary": "Collaborative group food ordering where friends join one group for a single restaurant, add their own dishes, split costs (Individual or Equal), and let the host submit one combined order.",
+        "actions": ["Create a Group with an open restaurant, deadline, optional budget, and max participants", "Invite friends using a secure hashed group code, shareable URL, or QR code", "Preview & Join a Group via code or link", "Add, edit, note, and submit your own dish contribution", "View the Live Shared Cart, exact paise-rounded cost split, budget tracker, participants, notifications, and activity timeline", "Ask Group AI Genie for safe menu recommendations tailored to the group's restaurant", "Host controls: lock/reopen ordering, rotate invites, remove members, pick split method, finalize one combined order (payment pending), or cancel"],
+        "rules": ["Authenticated membership required for all group details", "Participants can ONLY edit their own contribution — even the host cannot modify another member's items", "Raw invite codes are never stored (SHA-256 hashed)", "Allergen conflicts are blocked on the backend during both item add and checkout", "Payments are clearly marked PENDING until an external payment gateway is connected"],
+    },
     "for_you": {
         "title": "For You",
         "location": "Top navigation → For You",
@@ -168,6 +175,7 @@ FEATURE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "orders": ("track order", "delivery status", "cancel order", "order delayed", "delay", "delivered order", "timeline"),
     "repeat_foods": ("repeat food", "repeat foods", "repeat order", "favourite", "favorite", "uncategorized", "meal-time", "meal time"),
     "discover": ("discover", "dual-handle", "price slider", "restaurant filter", "food filter"),
+    "group_food_share": ("group food share", "food share", "food group", "group order", "shared cart", "invite code", "qr code", "cost split", "equal split", "individual split", "group"),
     "for_you": ("for you", "personalized recommendation"),
     "preferences": ("preference", "preferences", "allergen", "spice level", "default budget", "location pin", "map picker"),
     "account": ("my account", "spending", "expense", "excel", "pdf", "download report", "delivery address", "addresses"),
@@ -189,3 +197,124 @@ def detect_topic(raw_text: str, memory_topic: str | None = None) -> str | None:
     ):
         return memory_topic
     return None
+
+
+# Phase 1: Structured Website Knowledge Registry with all 9 required metadata dimensions per module.
+# Grounded strictly in actual implemented pages, routes, services, and database models.
+MODULE_CATALOG: dict[str, dict[str, Any]] = {
+    "home": {
+        "module_name": "Home",
+        "purpose": "Landing dashboard showcasing featured open restaurants, popular dishes, and live catalog counts.",
+        "available_features": ["Featured restaurants", "Featured dish cards", "Live catalog stats", "Quick navigation to AI Genie and Discover"],
+        "access_path": "Top navigation → Home (/)",
+        "required_auth": True,
+        "available_operations": ["Browse featured items", "Open Food Details popup", "Add to Cart", "Save to Repeat Foods"],
+        "api_endpoints": ["GET /api/dataset/stats", "GET /api/restaurants", "GET /api/dishes"],
+        "common_questions": ["What features are available on Twiggy Genie?", "How many restaurants and dishes are available?"],
+        "known_limitations": ["Displays verified catalog entries only; does not include external third-party platforms."],
+    },
+    "ai_genie": {
+        "module_name": "AI Genie",
+        "purpose": "Multilingual conversational AI food ordering assistant with RAG website knowledge, real MCP tools, SSE streaming, voice input, and Live Cart Panel.",
+        "available_features": ["Text & voice chat", "English/Tamil/Tanglish/Hindi/Malayalam/Kannada", "Persistent chat history (latest previous chat)", "New Chat", "RAG source references", "Inline dish/restaurant/group/cart/order cards", "Live Cart Panel"],
+        "access_path": "Top navigation → AI Genie",
+        "required_auth": True,
+        "available_operations": ["Ask website questions", "Discover food/restaurants", "Query Group Food Share", "Manage cart", "Preview/confirm orders", "Track orders", "View spending analytics"],
+        "api_endpoints": ["POST /api/agent/chat", "POST /api/agent/chat/stream", "POST /api/agent/transcribe", "GET /api/agent/conversations", "GET /api/agent/capabilities"],
+        "common_questions": ["How do I start a new chat?", "Which languages does AI Genie support?", "How does voice input work?"],
+        "known_limitations": ["Strictly scoped to Twiggy Genie.", "Never places orders or cancels orders without explicit confirmation.", "Cannot execute unrestricted SQL."],
+    },
+    "discover": {
+        "module_name": "Discover",
+        "purpose": "Browse all 120 restaurants and 3,000 dishes with independent filter sets, dual-handle price slider, and map view.",
+        "available_features": ["Restaurants tab", "Food & Dishes tab", "City/cuisine/rating/open-now/distance filters", "Diet/allergen/spice/price slider filters", "Interactive map pins", "Restaurant menu drill-down"],
+        "access_path": "Top navigation → Discover",
+        "required_auth": True,
+        "available_operations": ["Search restaurants", "Filter dishes", "Open Food Details modal", "Add to Cart", "Open restaurant menu"],
+        "api_endpoints": ["GET /api/restaurants", "GET /api/restaurants/{id}", "GET /api/restaurants/{id}/menu", "GET /api/dishes", "GET /api/dishes/{id}"],
+        "common_questions": ["How do I filter dishes by price range?", "Why is distance unavailable for a restaurant?"],
+        "known_limitations": ["Distance requires saved latitude/longitude on the customer's profile.", "Closed restaurants block adding items to cart."],
+    },
+    "group_food_share": {
+        "module_name": "Group Food Share",
+        "purpose": "Collaborative ordering where multiple participants join a single-restaurant group, add their own dishes, split costs (Individual or Equal), and submit one combined order.",
+        "available_features": ["Create/Join group", "Hashed invite code + share link + QR code", "Individual & Equal Decimal cost splitting", "Live shared cart & budget tracker", "Group AI safe recommendations", "Activity timeline & notifications", "Host lock/reopen/finalize/cancel"],
+        "access_path": "Top navigation → Group Food Share (/group-food-share)",
+        "required_auth": True,
+        "available_operations": ["Create group", "Preview/join by invite code", "Add/edit/delete own contribution", "Mark contribution ready", "View splits", "Host lock/checkout/cancel"],
+        "api_endpoints": ["GET /api/groups", "POST /api/groups", "GET /api/groups/{id}", "POST /api/groups/join", "POST /api/groups/{id}/items", "POST /api/groups/{id}/checkout", "POST /api/groups/{id}/invite/rotate"],
+        "common_questions": ["How many Group Food Share groups do I have?", "Who joined my group?", "How is cost splitting calculated?", "Can the host edit my dishes?"],
+        "known_limitations": ["One restaurant per group.", "Raw invite codes are never stored or returned in chat (SHA-256 hashed).", "Payment status remains PENDING until an external payment gateway is integrated."],
+    },
+    "for_you": {
+        "module_name": "For You",
+        "purpose": "Personalized dish recommendations ranked dynamically from the live database using diet, budget, spice preference, and allergen restrictions.",
+        "available_features": ["Personalized ranking", "Strict allergen blocking", "Dietary filter controls", "Food Details modal", "Quick Add to Cart"],
+        "access_path": "Top navigation → For You",
+        "required_auth": True,
+        "available_operations": ["View recommendations", "Adjust cuisine/budget/spice filters", "Add to Cart", "Save to Repeat Foods"],
+        "api_endpoints": ["GET /api/dishes/recommendations"],
+        "common_questions": ["Why are some dishes hidden from For You?", "How are recommendations ranked?"],
+        "known_limitations": ["Dishes with unknown allergen metadata are treated cautiously and blocked when allergen restrictions are active."],
+    },
+    "repeat_foods": {
+        "module_name": "Repeat Foods",
+        "purpose": "Organize saved dishes across Veg, Non-Veg, Sweet, Favourites, Morning, Afternoon, Evening, Night, and Uncategorized with live safety & price re-checks.",
+        "available_features": ["Category tabs with counts", "Favourite heart toggle", "Multi-meal-time tagging without duplicates", "Live price change indicator", "Safe Repeat Order to cart"],
+        "access_path": "Top navigation → Repeat Foods",
+        "required_auth": True,
+        "available_operations": ["Save/unsave dish", "Toggle favourite", "Assign meal categories", "Repeat order into cart"],
+        "api_endpoints": ["GET /api/repeat-foods", "POST /api/repeat-foods", "PATCH /api/repeat-foods/{dish_id}", "DELETE /api/repeat-foods/{dish_id}"],
+        "common_questions": ["What happens when I unfavorite a dish?", "Does Repeat Order place the order immediately?"],
+        "known_limitations": ["Repeat Order adds to the cart and never places an order without confirmation."],
+    },
+    "cart_checkout": {
+        "module_name": "Cart & Checkout",
+        "purpose": "Persistent shopping cart with live subtotal, GST (5%), delivery fee (₹40 below ₹499, FREE at ₹499+), allergen disclosures, and expiring confirmation preview.",
+        "available_features": ["Bottom-right Add to Cart popup with ADD ONE MORE", "Live quantity controls (1–50)", "Expiring order preview", "High-value confirmation gate (>₹2,000)", "Idempotent order placement"],
+        "access_path": "Top navigation → Cart / Live Cart Panel in AI Genie",
+        "required_auth": True,
+        "available_operations": ["View cart", "Add/update/remove items", "Clear cart", "Preview order", "Confirm & place order"],
+        "api_endpoints": ["GET /api/cart", "POST /api/cart/items", "PUT /api/cart/items/{dish_id}", "DELETE /api/cart/items/{dish_id}", "POST /api/orders/preview", "POST /api/orders"],
+        "common_questions": ["How is GST calculated?", "When is delivery free?", "Why is my total higher than dish prices?"],
+        "known_limitations": ["Single-restaurant personal cart at a time.", "No live external card/UPI/crypto payment gateway yet."],
+    },
+    "orders": {
+        "module_name": "Track Orders",
+        "purpose": "View past and active orders with step-by-step tracking timeline and eligible cancellation.",
+        "available_features": ["Order history with dish images", "Status filter (Placed, Accepted, Preparing, Out for Delivery, Delivered, Cancelled)", "Step-by-step tracking timeline", "Cancel eligible orders"],
+        "access_path": "Top navigation → Track Orders",
+        "required_auth": True,
+        "available_operations": ["List orders", "Filter by status", "Track single order", "Cancel eligible order (with confirmation)"],
+        "api_endpoints": ["GET /api/orders", "GET /api/orders/{id}", "POST /api/orders/{id}/cancel"],
+        "common_questions": ["Where is my last order?", "Can I cancel a delivered order?", "Show my delivered orders."],
+        "known_limitations": ["Delivered or already-cancelled orders cannot be cancelled.", "Users can only access their own orders."],
+    },
+    "preferences_account": {
+        "module_name": "Preferences, My Account & Security",
+        "purpose": "Profile management with map-pin delivery address picker, dietary/allergen safety profile, Food Spending Analytics (Excel/PDF export), password security, and session logout.",
+        "available_features": ["Profile photo upload", "Map-pin reverse-geocoded addresses", "Diet/budget/spice/allergen controls (Peanut vs Tree Nut separate)", "Day/Week/Month/Year/Custom spending analytics", "Excel (.xlsx) & PDF (.pdf) reports", "Password change & logout"],
+        "access_path": "Profile icon → Preferences / My Account / Security",
+        "required_auth": True,
+        "available_operations": ["Save preferences", "Manage delivery addresses", "View/export spending", "Change password", "Log out"],
+        "api_endpoints": ["GET /api/account/preferences", "POST /api/account/preferences/save", "GET /api/account/addresses", "GET /api/account/spending/summary", "POST /api/account/security/change-password"],
+        "common_questions": ["How much did I spend this month?", "How do I change my password?", "How do allergens work?"],
+        "known_limitations": ["Passwords are never exposed or sent in plain text.", "Spending analytics counts completed orders only."],
+    },
+    "admin_knowledge": {
+        "module_name": "Admin Knowledge & AI Quality",
+        "purpose": "Authorized administrator management of RAG knowledge documents, pgvector indexing, unanswered questions, and automated AI evaluation dashboards.",
+        "available_features": ["Create/update/version knowledge documents", "Reindex RAG chunks & embeddings", "Test retrieval sources", "Review/resolve unanswered questions", "Run automated AI eval suite & inspect metrics"],
+        "access_path": "/api/admin/ai/* (admin-authorized only)",
+        "required_auth": True,
+        "available_operations": ["List/create/update docs", "Reindex knowledge base", "Test retrieval", "Manage unanswered queue", "Run AI evaluation"],
+        "api_endpoints": ["GET /api/admin/ai/knowledge/documents", "POST /api/admin/ai/knowledge/documents", "PUT /api/admin/ai/knowledge/documents/{id}", "POST /api/admin/ai/knowledge/reindex", "GET /api/admin/ai/unanswered", "POST /api/admin/ai/eval/run"],
+        "common_questions": ["How do admins update website docs?", "Where are unanswered questions logged?"],
+        "known_limitations": ["Strictly restricted to admin accounts (`ADMIN_EMAILS`) or configured `ADMIN_API_KEY`; ordinary users receive HTTP 403."],
+    },
+}
+
+
+def get_full_module_catalog() -> dict[str, dict[str, Any]]:
+    """Return the complete structured Website Knowledge Registry including live business rules."""
+    return {"business_rules": get_business_rules(), "modules": MODULE_CATALOG}

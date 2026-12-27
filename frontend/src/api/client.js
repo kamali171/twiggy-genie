@@ -184,6 +184,32 @@ export const orderApi = {
   advance: (orderId) => api.post(`/orders/${orderId}/advance`).then((r) => r.data),
 };
 
+export const groupApi = {
+  list: (params = {}) => api.get('/groups', { params }).then((r) => r.data),
+  create: (payload) => api.post('/groups', payload).then((r) => r.data),
+  get: (groupId) => api.get(`/groups/${groupId}`).then((r) => r.data),
+  update: (groupId, payload) => api.patch(`/groups/${groupId}`, payload).then((r) => r.data),
+  previewInvite: (code) => api.get(`/groups/invite/${encodeURIComponent(code)}`).then((r) => r.data),
+  join: (inviteCode) => api.post('/groups/join', { invite_code: inviteCode }).then((r) => r.data),
+  manageInvite: (groupId, active = true) => api.post(`/groups/${groupId}/invite`, { active }).then((r) => r.data),
+  menu: (groupId, params = {}) => api.get(`/groups/${groupId}/menu`, { params }).then((r) => r.data),
+  addItem: (groupId, payload) => api.post(`/groups/${groupId}/contributions`, payload).then((r) => r.data),
+  updateItem: (groupId, itemId, payload) => api.patch(`/groups/${groupId}/items/${itemId}`, payload).then((r) => r.data),
+  deleteItem: (groupId, itemId) => api.delete(`/groups/${groupId}/items/${itemId}`).then((r) => r.data),
+  updateContribution: (groupId, contribId, payload) =>
+    api.patch(`/groups/${groupId}/contributions/${contribId}`, payload).then((r) => r.data),
+  removeMember: (groupId, memberUserId) => api.delete(`/groups/${groupId}/members/${memberUserId}`).then((r) => r.data),
+  leave: (groupId) => api.post(`/groups/${groupId}/leave`).then((r) => r.data),
+  lock: (groupId, locked = true) => api.post(`/groups/${groupId}/lock`, { locked }).then((r) => r.data),
+  cancel: (groupId, reason = 'Cancelled by host') => api.post(`/groups/${groupId}/cancel`, { reason }).then((r) => r.data),
+  checkout: (groupId, payload = {}) => api.post(`/groups/${groupId}/checkout`, payload).then((r) => r.data),
+  aiRecommend: (groupId, prompt) =>
+    api.post(`/groups/${groupId}/ai-recommend`, { prompt }, { timeout: 30000 }).then((r) => r.data),
+  activity: (groupId, limit = 30) => api.get(`/groups/${groupId}/activity`, { params: { limit } }).then((r) => r.data),
+  notifications: (groupId, markRead = false) =>
+    api.get(`/groups/${groupId}/notifications`, { params: { mark_read: markRead } }).then((r) => r.data),
+};
+
 export const agentApi = {
   chat: (payload) => api.post('/agent/chat', payload).then((r) => r.data),
   clearHistory: (sessionId) => api.delete(`/agent/history/${sessionId}`).then((r) => r.data),

@@ -74,7 +74,11 @@ _OUT_OF_SCOPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _IN_SCOPE_KEYWORDS = (
     # Brand & pages
     "twiggy", "genie", "home", "discover", "for you", "repeat food", "repeat foods",
-    "repeat list", "saved food", "saved dish", "saved dishes", "favourite", "favorite",
+    "group food share", "food share", "group order", "group orders", "food group",
+    "food groups", "group", "groups", "shared cart", "invite", "invitation", "qr code",
+    "cost split", "split", "participant", "participants", "member", "members", "host",
+    "who joined", "joined", "deadline", "ethana", "yaru", "irukanga", "iruku", "enga", "naan",
+    "panna", "pannu", "suggest pannu", "repeat list", "saved food", "saved dish", "saved dishes", "favourite", "favorite",
     "favourites", "favorites", "cart", "checkout", "order", "orders", "ordered",
     "track", "tracking", "delivery", "deliver", "eta", "cancel", "reorder", "usual",
     "profile", "account", "my account", "preference", "preferences", "spending",
@@ -221,9 +225,19 @@ def is_in_website_scope(
         if dn in low:
             return True, "catalog_dish"
 
-    # 8. Contextual follow-up inside an active Twiggy Genie conversation
+    # 8. Contextual / ambiguous food-ordering clarification phrases
+    if re.fullmatch(
+        r"\s*(something nice|something good|make it (two|three|four|2|3|4)|double it|"
+        r"add one more|one more|rendu pannu|do kar do)\s*[!.?]*\s*",
+        low,
+    ):
+        return True, "clarification_followup"
+
+    # 9. Contextual follow-up inside an active Twiggy Genie conversation
     if memory and (
         memory.get("active_restaurant_id")
+        or memory.get("active_group_id")
+        or memory.get("last_group_names")
         or memory.get("active_intent")
         or memory.get("last_recommendations")
         or memory.get("pending_confirmation_id")
@@ -232,7 +246,8 @@ def is_in_website_scope(
             r"\s*(yes|no|yeah|nope|sure|go ahead|there|here|only veg|only vegetarian|veg only|"
             r"non-?veg only|make it (two|three|four|2|3|4)|double it|one more|first|second|third|"
             r"1st|2nd|3rd|option \d+|under \d+|below \d+|more|less|next|something else|something nice|"
-            r"show more|how many\??|how much\??|total\??)\s*[!.?]*\s*",
+            r"show more|how many\??|how much\??|total\??|how many members(?: are there)?\??|"
+            r"who joined\??|which restaurant(?: did we select)?\??|what is (?:our|the) total\??)\s*[!.?]*\s*",
             low,
         ):
             return True, "contextual_followup"

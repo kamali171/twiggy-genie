@@ -358,3 +358,267 @@ class AccountVerification(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+# ==================== GROUP FOOD SHARE MODULE ====================
+
+
+class FoodGroup(Base):
+    """Collaborative group food order tied to exactly one restaurant."""
+
+    __tablename__ = "food_groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    host_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    restaurant_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("restaurants.id", ondelete="RESTRICT"), index=True, nullable=False
+    )
+    # SHA-256 hash of the active invite code — raw secret is NEVER stored at rest
+    invite_code_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    invite_code_hint: Mapped[str] = mapped_column(String(12), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="OPEN", index=True, nullable=False)
+    budget: Mapped[float | None] = mapped_column(Float, nullable=True)
+    hard_budget_limit: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    min_order_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    max_participants: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    fulfillment_type: Mapped[str] = mapped_column(String(16), default="delivery", nullable=False)  # delivery | pickup
+    delivery_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    order_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    split_method: Mapped[str] = mapped_column(String(16), default="individual", nullable=False)  # individual | equal
+    order_id: Mapped[str | None] = mapped_column(
+        String(24), ForeignKey("orders.id", ondelete="SET NULL"), unique=True, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    host: Mapped["User"] = relationship(foreign_keys=[host_user_id])
+    restaurant: Mapped["Restaurant"] = relationship(foreign_keys=[restaurant_id])
+    order: Mapped["Order | None"] = relationship(foreign_keys=[order_id])
+    members: Mapped[list["FoodGroupMember"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+    invitations: Mapped[list["FoodGroupInvitation"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+    contributions: Mapped[list["FoodGroupContribution"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+
+
+class FoodGroupMember(Base):
+    __tablename__ = "food_group_members"
+    __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_food_group_member"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_groups.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)  # host | member
+    status: Mapped[str] = mapped_column(String(24), default="joined", nullable=False)  # joined | browsing | added_items | submitted | pending | cancelled | left
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    group: Mapped["FoodGroup"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+
+
+class FoodGroupInvitation(Base):
+    __tablename__ = "food_group_invitations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_groups.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    created_by_user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    max_uses: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    group: Mapped["FoodGroup"] = relationship(back_populates="invitations")
+
+
+class FoodGroupContribution(Base):
+    __tablename__ = "food_group_contributions"
+    __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_food_group_contribution"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_groups.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(24), default="browsing", nullable=False)  # browsing | added_items | submitted | pending | cancelled
+    subtotal: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    group: Mapped["FoodGroup"] = relationship(back_populates="contributions")
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+    items: Mapped[list["FoodGroupContributionItem"]] = relationship(
+        back_populates="contribution", cascade="all, delete-orphan"
+    )
+
+
+class FoodGroupContributionItem(Base):
+    __tablename__ = "food_group_contribution_items"
+    __table_args__ = (UniqueConstraint("contribution_id", "dish_id", name="uq_group_contrib_dish"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    contribution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_group_contributions.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    dish_id: Mapped[str] = mapped_column(
+        String(16), ForeignKey("dishes.id", ondelete="RESTRICT"), index=True, nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    unit_price_snapshot: Mapped[float] = mapped_column(Float, nullable=False)
+    item_notes: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    contribution: Mapped["FoodGroupContribution"] = relationship(back_populates="items")
+    dish: Mapped["Dish"] = relationship(foreign_keys=[dish_id])
+
+
+class FoodGroupActivity(Base):
+    __tablename__ = "food_group_activity"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_groups.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    actor_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
+    summary: Mapped[str] = mapped_column(String(280), nullable=False)
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+
+
+class FoodGroupNotification(Base):
+    __tablename__ = "food_group_notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("food_groups.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    message: Mapped[str] = mapped_column(String(280), nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+
+
+# ==================== WEBSITE KNOWLEDGE RAG & AI EVAL ====================
+
+
+class KnowledgeDocument(Base):
+    __tablename__ = "knowledge_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(120), unique=True, index=True, nullable=False)
+    category: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    module_name: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source_ref: Mapped[str] = mapped_column(String(200), default="Twiggy Genie Verified Docs", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="published", index=True, nullable=False)  # published | draft
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    chunks: Mapped[list["KnowledgeChunk"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (UniqueConstraint("document_id", "chunk_index", name="uq_knowledge_doc_chunk"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("knowledge_documents.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    heading: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    embedding_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    document: Mapped["KnowledgeDocument"] = relationship(back_populates="chunks")
+
+
+class AIUnansweredQuestion(Base):
+    __tablename__ = "ai_unanswered_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    question: Mapped[str] = mapped_column(String(500), nullable=False)
+    detected_language: Mapped[str] = mapped_column(String(24), default="en-IN", nullable=False)
+    intent: Mapped[str] = mapped_column(String(64), default="unknown", nullable=False)
+    reason: Mapped[str] = mapped_column(String(160), default="low_retrieval_confidence", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True, nullable=False)  # open | resolved
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+
+
+class AIEvalRun(Base):
+    __tablename__ = "ai_eval_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_by: Mapped[str] = mapped_column(String(255), default="system", nullable=False)
+    total_cases: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    passed_cases: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    intent_accuracy: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    retrieval_relevance: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    tool_accuracy: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    answer_correctness: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    hallucination_rate: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    avg_ttft_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    avg_total_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    avg_tool_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    results_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
+
+
+class ApiRateLimitEvent(Base):
+    """Persistent sliding-window rate-limit events shared across workers/serverless instances."""
+
+    __tablename__ = "api_rate_limits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    bucket_key: Mapped[str] = mapped_column(String(160), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)

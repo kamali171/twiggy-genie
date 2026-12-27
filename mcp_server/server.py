@@ -334,9 +334,24 @@ def create_mcp_server(
     def navigate_website(target_page: str) -> dict[str, Any]:
         return tool_navigate_website(target_page=target_page)
 
-    @server.tool(name="get_website_help", description="Provide accurate help for Twiggy Genie pages and features (password, security, allergens, repeat foods, spending, address).")
+    @server.tool(name="get_website_help", description="Provide accurate help for Twiggy Genie pages and features (password, security, allergens, repeat foods, spending, address, group food share).")
     def get_website_help(topic: str = "overview") -> dict[str, Any]:
         return tool_get_website_help(topic=topic)
+
+    @server.tool(name="list_my_groups", description="List and count Group Food Share groups belonging to the authenticated user.")
+    def list_my_groups(active_only: bool = False) -> dict[str, Any]:
+        from mcp_server.tools.commerce_tools import tool_list_my_groups
+        return tool_list_my_groups(active_only=active_only)
+
+    @server.tool(name="get_group_details", description="Retrieve members, restaurant, budget, order status, and cart for an authorized Group Food Share group.")
+    def get_group_details(group_id: str | None = None, group_name: str | None = None) -> dict[str, Any]:
+        from mcp_server.tools.commerce_tools import tool_get_group_details
+        return tool_get_group_details(group_id=group_id, group_name=group_name)
+
+    @server.tool(name="get_group_cart", description="Retrieve the shared cart and exact cost-split breakdown for an authorized Group Food Share group.")
+    def get_group_cart(group_id: str | None = None, group_name: str | None = None) -> dict[str, Any]:
+        from mcp_server.tools.commerce_tools import tool_get_group_cart
+        return tool_get_group_cart(group_id=group_id, group_name=group_name)
 
     return server
 

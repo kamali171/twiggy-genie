@@ -66,7 +66,22 @@ def _check_intent_expectation(intent_obj: dict, resp: dict) -> tuple[bool, list[
     return len(failures) == 0, failures
 
 
-def test_evaluate_all_40_intents(client: TestClient):
+_MOCK_LLM_DISABLED = {
+    "ok": False,
+    "content": None,
+    "provider": None,
+    "model": None,
+    "llm_invoked": False,
+    "fallback_used": True,
+    "fallback_reason": "disabled_for_deterministic_test",
+    "attempts": [],
+    "error": "disabled_for_deterministic_test",
+}
+
+
+def test_evaluate_all_40_intents(client: TestClient, monkeypatch):
+    # Force deterministic fallback so the 40-intent suite never depends on external LLM network calls.
+    monkeypatch.setattr("ai_agent.graph.invoke_llm_with_failover", lambda *_args, **_kwargs: dict(_MOCK_LLM_DISABLED))
     intents_path = Path(DATA_DIR) / "intents.json"
     intents = json.loads(intents_path.read_text(encoding="utf-8"))
     assert len(intents) == 40
@@ -109,3 +124,33 @@ def test_evaluate_all_40_intents(client: TestClient):
             failed_details.append({"id": item["id"], "text": item["text"], "reasons": reasons})
 
     assert passed == 40, f"{len(failed_details)}/40 intents failed: {failed_details[:5]}"
+
+
+def test_contextual_followup_retains_state_after_zero_result_dish_search(client: TestClient, monkeypatch):
+    monkeypatch.setattr("ai_agent.graph.invoke_llm_with_failover", lambda *_args, **_kwargs: dict(_MOCK_LLM_DISABLED))
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "email": f"ctx_eval_{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Context Eval User",
+            "password": "EvalPassword!123",
+            "city": "Bengaluru",
+            "address": "MG Road, Bengaluru",
+            "diet": "veg",
+            "allergens": ["shellfish"],
+            "default_budget": 1000.0,
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    headers = {"X-User-Token": reg.json()["token"]}
+    sid = f"ctx_sess_{uuid.uuid4().hex[:8]}"
+
+    r1 = client.post("/api/agent/chat", headers=headers, json={"session_id": sid, "message": "I want prawn curry"})
+    assert r1.status_code == 200
+    assert r1.json()["intent"] == "dish_search"
+    assert r1.json()["recommendations"] == []
+
+    r2 = client.post("/api/agent/chat", headers=headers, json={"session_id": sid, "message": "something nice"})
+    assert r2.status_code == 200
+    assert r2.json()["intent"] != "out_of_scope"
+    assert r2.json()["requires_clarification"] or "?" in r2.json()["reply"]

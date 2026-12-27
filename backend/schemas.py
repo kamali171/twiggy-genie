@@ -312,6 +312,10 @@ class ChatResponse(BaseModel):
     llm_mode: str = "deterministic_fallback"
     navigate_to: str | None = None
     navigate_section: str | None = None
+    capability: str | None = None
+    risk_level: str | None = None
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    group_summary: dict[str, Any] | None = None
 
 
 class MessageFeedbackRequest(BaseModel):

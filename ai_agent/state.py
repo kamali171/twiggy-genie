@@ -48,3 +48,7 @@ class AgentState(TypedDict, total=False):
     navigate_section: str | None
     scope_blocked: bool
     scope_reason: str | None
+    capability: str | None
+    risk_level: str | None
+    sources: list[dict[str, Any]]
+    group_summary: dict[str, Any] | None

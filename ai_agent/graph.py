@@ -418,12 +418,12 @@ def _classify_intent_deterministic(
 
     if confirm_order:
         return "place_order"
-    if re.search(r"\b(yes,?\s*(?:please\s+)?(?:confirm|place)|confirm\s+(?:my\s+)?order|place\s+(?:the\s+|my\s+)?order(?:\s+now)?|go\s+ahead\s+and\s+place|aamaam?\s+order|haan\s+order)\b", low) and not entities.get("dish_query"):
-        return "place_order"
-    if any(w in low for w in ("track", "where is my order", "delivery status")):
-        return "track_order"
     if "cancel" in low and ("order" in low or entities.get("order_id")):
         return "cancel_order"
+    if re.search(r"\b(yes,?\s*(?:please\s+)?(?:confirm|place)|confirm\s+(?:my\s+)?order|place\s+(?:the\s+|my\s+)?order(?:\s+now)?|go\s+ahead\s+and\s+place|aamaam?\s+order|haan\s+order)\b", low) and not entities.get("dish_query") and "cancel" not in low:
+        return "place_order"
+    if any(w in low for w in ("track", "where is my order", "delivery status", "order enga", "enga iruku")):
+        return "track_order"
     if any(w in low for w in ("preview order", "preview my order", "order summary", "checkout", "ready to order")):
         return "order_preview"
     if re.fullmatch(r"\s*(order it|buy it|order this|book it)\s*[.!?]*\s*", low) and has_prior_dish:
@@ -579,6 +579,10 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
         "place_order", "view_cart", "clear_cart", "order_preview",
         "track_order", "cancel_order", "search_restaurants", "restaurant_search",
         "budget_food_search", "get_menu", "add_to_cart", "repeat_food",
+        "count_my_groups", "list_active_groups", "list_my_groups",
+        "list_group_members", "get_group_contributions", "get_group_cart",
+        "group_budget_status", "group_order_status", "get_group_invitation",
+        "get_group_details",
     }
     should_call_llm = (
         not state.get("confirm_order")
@@ -681,11 +685,19 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
             "birthday_celebration", "special_occasion", "light_meal", "heavy_meal",
             "breakfast", "lunch", "dinner", "group_food_planning", "party_food_planning",
             "weather_based_recommendation", "mood_based_recommendation", "budget_food_search",
-            "dietary_food_search", "general_food_discovery", "price_range_search",
+            "dietary_food_search", "general_food_discovery", "price_range_search", "dish_search",
             "restaurant_menu_query", "restaurant_menu_stats", "website_qa",
+            "count_my_groups", "list_active_groups", "list_my_groups",
+            "list_group_members", "get_group_contributions", "get_group_cart",
+            "group_budget_status", "group_order_status", "get_group_invitation",
+            "get_group_details",
         } else memory.get("active_intent"),
         "active_topic": memory.get("active_topic"),
         "active_order_status": memory.get("active_order_status"),
+        "active_group_id": memory.get("active_group_id"),
+        "active_group_name": memory.get("active_group_name"),
+        "last_group_names": memory.get("last_group_names"),
+        "last_group_ids": memory.get("last_group_ids"),
         "active_restaurant_id": (
             entities.get("restaurant_id")
             if intent in ("restaurant_menu_query", "restaurant_menu_stats", "get_menu")
@@ -948,12 +960,42 @@ def _node_execute_tools(state: AgentState, event_cb: Callable[[dict[str, Any]], 
             updates["requires_clarification"] = True
             updates["reply"] = "Which order ID would you like to cancel?"
             return updates
+        # High-risk write: check eligibility and require explicit confirmation first
+        raw_low = (state.get("user_message") or "").lower()
+        explicit_confirm = bool(state.get("confirm_order")) or any(
+            p in raw_low for p in ("yes cancel", "confirm cancel", "definitely cancel", "go ahead and cancel", "confirm cancellation")
+        )
+        if not explicit_confirm:
+            trk = _call_mcp(state, "track_order", event_cb, order_id=order_id, user_id=user_id)
+            if not trk.get("ok"):
+                updates["reply"] = f"Could not check order `{order_id}`: {trk.get('error')}"
+                return updates
+            o = trk["order"]
+            if o["status"] not in {"PLACED", "ACCEPTED", "PREPARING"}:
+                updates["order"] = o
+                updates["reply"] = (
+                    f"Order **`{o['id']}`** cannot be cancelled because its status is **{o['status']}**."
+                )
+                return updates
+            updates["order"] = o
+            updates["risk_level"] = "HIGH_RISK_WRITE"
+            updates["requires_confirmation"] = True
+            flags.append("confirm_before_cancel")
+            updates["safety_flags"] = list(dict.fromkeys(flags))
+            updates["reply"] = (
+                f"Order **`{o['id']}`** ({o['restaurant_name']}, ₹{o['total_amount']:.2f}, status **{o['status']}**) "
+                "is eligible for cancellation.\n"
+                "Cancelling stops preparation and marks the order **CANCELLED** (cannot be undone). "
+                f"Reply **\"Yes, confirm cancel {o['id']}\"** to proceed."
+            )
+            return updates
         res = _call_mcp(state, "cancel_order", event_cb, order_id=order_id, user_id=user_id)
         if not res.get("ok"):
             updates["reply"] = f"Could not cancel order: {res.get('error')}"
             return updates
         o = res["order"]
         updates["order"] = o
+        updates["risk_level"] = "HIGH_RISK_WRITE"
         updates["reply"] = f"Order **{o['id']}** has been **CANCELLED**."
         return updates
 
@@ -1461,22 +1503,35 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "get_repeat_foods", "price_range_search", "restaurant_menu_stats",
         "restaurant_menu_query", "count_dishes", "show_dish_details", "restaurant_search",
         "view_cart",
+        "count_my_groups", "list_active_groups", "list_my_groups",
+        "list_group_members", "get_group_contributions", "get_group_cart",
+        "group_budget_status", "group_order_status", "get_group_invitation",
+        "get_group_details",
     }
     loc_filtered = bool((state.get("entities") or {}).get("location_explicitly_requested"))
 
+    # Always tag capability & risk tier for clean frontend & eval observability
+    from ai_agent.capabilities import resolve_capability
+    _cap = resolve_capability(intent)
     if intent in _EXACT_DATA_INTENTS or state.get("llm_mode") in ("live_introspection",) or (state.get("intent") == "website_qa"):
         total_ms = round((time.perf_counter() - t0) * 1000, 1)
         selected_tools = [tc["tool"] for tc in (state.get("tool_calls") or [])]
         return {
             "reply": draft,
             "llm_mode": state.get("llm_mode") or "mcp_direct",
+            "capability": state.get("capability") or _cap.name,
+            "risk_level": state.get("risk_level") or _cap.risk_tier,
+            "sources": state.get("sources") or [],
+            "group_summary": state.get("group_summary"),
             "trace": {
                 "active_provider": None,
                 "model": None,
                 "llm_invoked": False,
                 "intent": intent,
+                "capability": state.get("capability") or _cap.name,
                 "detected_language": lang,
                 "selected_tools": selected_tools,
+                "source_count": len(state.get("sources") or []),
                 "fallback_used": False,
                 "fallback_reason": None,
                 "duration_ms": total_ms,
@@ -1571,9 +1626,15 @@ def stream_respond(state: AgentState):
         "get_repeat_foods", "price_range_search", "restaurant_menu_stats",
         "restaurant_menu_query", "count_dishes", "show_dish_details", "restaurant_search",
         "view_cart",
+        "count_my_groups", "list_active_groups", "list_my_groups",
+        "list_group_members", "get_group_contributions", "get_group_cart",
+        "group_budget_status", "group_order_status", "get_group_invitation",
+        "get_group_details",
     }
     loc_filtered = bool((state.get("entities") or {}).get("location_explicitly_requested"))
 
+    from ai_agent.capabilities import resolve_capability
+    _cap = resolve_capability(intent)
     if intent in _EXACT_DATA_INTENTS or state.get("llm_mode") in ("live_introspection",):
         total_ms = round((time.perf_counter() - t0) * 1000, 1)
         selected_tools = [tc["tool"] for tc in (state.get("tool_calls") or [])]
@@ -1585,6 +1646,10 @@ def stream_respond(state: AgentState):
             {
                 "reply": draft,
                 "llm_mode": state.get("llm_mode") or "mcp_direct",
+                "capability": state.get("capability") or _cap.name,
+                "risk_level": state.get("risk_level") or _cap.risk_tier,
+                "sources": state.get("sources") or [],
+                "group_summary": state.get("group_summary"),
                 "trace": {
                     "active_provider": None,
                     "model": None,
@@ -1592,8 +1657,10 @@ def stream_respond(state: AgentState):
                     "llm_calls": 0,
                     "ttft_ms": 0.0,
                     "intent": intent,
+                    "capability": state.get("capability") or _cap.name,
                     "detected_language": lang,
                     "selected_tools": selected_tools,
+                    "source_count": len(state.get("sources") or []),
                     "fallback_used": False,
                     "fallback_reason": None,
                     "duration_ms": total_ms,

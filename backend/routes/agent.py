@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
@@ -22,12 +23,31 @@ from backend.services.transcription_service import (
 from backend.services.weather_service import get_weather_for_location
 
 router = APIRouter(prefix="/api/agent", tags=["AI Agent"])
+logger = logging.getLogger("twiggy_genie.agent_api")
+_SAFE_AGENT_ERROR = "AI Genie encountered an unexpected error. Please try again."
 
 
 @router.get("/voice/capabilities")
 def voice_capabilities():
     """Return active speech recognition provider details and language coverage."""
     return get_transcription_capabilities()
+
+
+@router.get("/capabilities")
+def agent_capabilities():
+    """Expose public structured metadata for capabilities, typed tools, and Website Knowledge Registry."""
+    from ai_agent.capabilities import CAPABILITY_PROFILES
+    from ai_agent.tool_registry import list_public_tool_catalog
+    from ai_agent.website_registry import get_full_module_catalog
+
+    return {
+        "capabilities": [
+            {"name": c.name, "label": c.label, "risk_tier": c.risk_tier}
+            for c in CAPABILITY_PROFILES.values()
+        ],
+        "tools": list_public_tool_catalog(),
+        "website_registry": get_full_module_catalog(),
+    }
 
 
 @router.post("/transcribe")
@@ -149,7 +169,12 @@ def chat_with_genie(
         response.headers["X-AI-LLM-Calls"] = str(tr.get("llm_calls", 0))
         return res
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"AI agent error: {exc}") from exc
+        logger.exception(
+            "agent_chat_failed session_id=%s error_type=%s",
+            payload.session_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(status_code=500, detail=_SAFE_AGENT_ERROR) from exc
 
 
 @router.post("/chat/stream")
@@ -175,7 +200,12 @@ def stream_chat_with_genie(
             ):
                 yield f"data: {json.dumps(ev, default=str)}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            logger.exception(
+                "agent_stream_failed session_id=%s error_type=%s",
+                payload.session_id,
+                type(exc).__name__,
+            )
+            yield f"data: {json.dumps({'type': 'error', 'detail': _SAFE_AGENT_ERROR})}\n\n"
 
     return StreamingResponse(
         event_stream(),

@@ -884,6 +884,9 @@ _PAGE_MAP = {
     "chat": ("chat", None, "AI Genie"),
     "ai genie": ("chat", None, "AI Genie"),
     "discover": ("discover", None, "Discover"),
+    "groups": ("groups", None, "Group Food Share"),
+    "group food share": ("groups", None, "Group Food Share"),
+    "food share": ("groups", None, "Group Food Share"),
     "for you": ("recommendations", None, "For You"),
     "recommendations": ("recommendations", None, "For You"),
     "repeat": ("repeat", None, "Repeat Foods"),
@@ -933,8 +936,96 @@ def tool_get_website_help(topic: str = "overview") -> dict[str, Any]:
     return {"ok": True, "topic": "overview", "help_text": WEBSITE_HELP_TOPICS["overview"]}
 
 
+# ==================== GROUP FOOD SHARE MCP TOOLS ====================
+
+
+def _find_user_group(db, user, group_id: str | None = None, group_name: str | None = None):
+    """Resolve a group strictly belonging to the authenticated user."""
+    from backend.services import group_service as gs
+    data = gs.list_user_groups(db, user, limit=50, offset=0)
+    groups = data.get("groups") or []
+    if not groups:
+        return None, data
+    if group_id:
+        match = next((g for g in groups if g["id"] == group_id), None)
+        if match:
+            return match, data
+    if group_name:
+        gn = group_name.strip().lower()
+        match = next((g for g in groups if gn in (g.get("name") or "").lower()), None)
+        if match:
+            return match, data
+    return groups[0], data
+
+
+def tool_list_my_groups(active_only: bool = False, user_id: str | None = None) -> dict[str, Any]:
+    """Retrieve Group Food Share counts and groups for the authenticated user."""
+    try:
+        from backend.services import group_service as gs
+        with session_scope() as db:
+            user = _resolve_user(db, user_id)
+            data = gs.list_user_groups(db, user, limit=50, offset=0)
+            all_groups = data.get("groups") or []
+            active_statuses = {"CREATED", "OPEN", "CLOSING_SOON", "LOCKED", "CHECKOUT_PENDING"}
+            filtered = [g for g in all_groups if g["status"] in active_statuses] if active_only else all_groups
+            return {
+                "ok": True,
+                "stats": data.get("stats", {}),
+                "total_count": len(all_groups),
+                "active_count": sum(1 for g in all_groups if g["status"] in active_statuses),
+                "filtered_count": len(filtered),
+                "active_only": active_only,
+                "groups": filtered,
+            }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "groups": [], "total_count": 0, "active_count": 0}
+
+
+def tool_get_group_details(
+    group_id: str | None = None,
+    group_name: str | None = None,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    """Retrieve full details (members, restaurant, budget, order status, cart) for an authorized group."""
+    try:
+        from backend.services import group_service as gs
+        with session_scope() as db:
+            user = _resolve_user(db, user_id)
+            if group_id:
+                try:
+                    detail = gs.get_group_detail(db, group_id, user.id)
+                    return {"ok": True, "group": detail}
+                except gs.GroupError as exc:
+                    return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+            matched, data = _find_user_group(db, user, group_id=None, group_name=group_name)
+            if not matched:
+                return {"ok": True, "group": None, "message": "You don't have any Group Food Share groups yet."}
+            detail = gs.get_group_detail(db, matched["id"], user.id)
+            return {"ok": True, "group": detail, "total_groups": len(data.get("groups") or [])}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "group": None}
+
+
+def tool_get_group_cart(
+    group_id: str | None = None,
+    group_name: str | None = None,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    """Retrieve shared cart, participant subtotals, taxes, fees, and exact cost split for an authorized group."""
+    res = tool_get_group_details(group_id=group_id, group_name=group_name, user_id=user_id)
+    if not res.get("ok"):
+        return res
+    grp = res.get("group")
+    if not grp:
+        return {"ok": True, "group": None, "cart": None, "message": res.get("message")}
+    return {"ok": True, "group_id": grp["id"], "group_name": grp["name"], "restaurant_name": grp["restaurant"]["name"], "cart": grp["cart"], "budget": grp.get("budget"), "status": grp.get("status")}
+
+
 MCP_TOOL_REGISTRY = {
     "search_restaurants": tool_search_restaurants,
+    "list_my_groups": tool_list_my_groups,
+    "get_group_details": tool_get_group_details,
+    "get_group_cart": tool_get_group_cart,
     "get_menu": tool_get_menu,
     "get_restaurant_menu": tool_get_menu,
     "search_available_dishes": tool_search_available_dishes,

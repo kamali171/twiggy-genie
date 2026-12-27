@@ -7,6 +7,7 @@ import {
   Repeat2,
   ShoppingBag,
   Sparkles,
+  UsersRound,
 } from 'lucide-react';
 
 export default function Navbar({ view, setView, cartCount, repeatCount = 0, user }) {
@@ -14,6 +15,7 @@ export default function Navbar({ view, setView, cartCount, repeatCount = 0, user
     { id: 'home', label: 'Home', icon: Home },
     { id: 'chat', label: 'AI Genie', icon: Bot },
     { id: 'discover', label: 'Discover', icon: Compass },
+    { id: 'groups', label: 'Group Food Share', icon: UsersRound },
     { id: 'recommendations', label: 'For You', icon: Sparkles },
     { id: 'orders', label: 'Track Orders', icon: PackageCheck },
   ];

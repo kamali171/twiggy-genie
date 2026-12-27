@@ -70,6 +70,10 @@ class TwiggyGenieAgent:
             "active_order_status": None,
             "active_restaurant_id": None,
             "active_restaurant_name": None,
+            "active_group_id": None,
+            "active_group_name": None,
+            "last_group_names": [],
+            "last_group_ids": [],
             "active_diet": None,
             "active_cuisine": None,
             "active_dish_query": None,
@@ -110,7 +114,8 @@ class TwiggyGenieAgent:
                 memory["pending_confirmation_id"] = None
             ctx = meta.get("active_context") or {}
             for k in (
-                "active_intent", "active_topic", "active_order_status", "active_restaurant_id", "active_restaurant_name", "active_diet",
+                "active_intent", "active_topic", "active_order_status", "active_restaurant_id", "active_restaurant_name",
+                "active_group_id", "active_group_name", "last_group_names", "last_group_ids", "active_diet",
                 "active_cuisine", "active_dish_query", "active_exclude_allergens", "selected_dish_id",
                 "occasion", "meal_type", "budget", "guest_count",
                 "portion_preference", "min_spice", "max_spice", "location",
@@ -192,6 +197,10 @@ class TwiggyGenieAgent:
                         "trace": result.get("trace") or {},
                         "navigate_to": result.get("navigate_to"),
                         "navigate_section": result.get("navigate_section"),
+                        "capability": result.get("capability"),
+                        "risk_level": result.get("risk_level"),
+                        "sources": result.get("sources") or [],
+                        "group_summary": result.get("group_summary"),
                     },
                     default=str,
                 ),
@@ -223,6 +232,10 @@ class TwiggyGenieAgent:
             "trace": result.get("trace"),
             "navigate_to": result.get("navigate_to"),
             "navigate_section": result.get("navigate_section"),
+            "capability": result.get("capability"),
+            "risk_level": result.get("risk_level"),
+            "sources": result.get("sources") or [],
+            "group_summary": result.get("group_summary"),
         }
 
     def chat(
@@ -303,7 +316,19 @@ class TwiggyGenieAgent:
         u1 = _node_understand_intent(state)
         intent_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u1)
-        yield {"type": "status", "stage": "intent", "intent": state["intent"], "detected_language": state["detected_language"]}
+        from ai_agent.capabilities import resolve_capability
+        cap = resolve_capability(state.get("intent"))
+        state["capability"] = cap.name
+        state["risk_level"] = cap.risk_tier
+        yield {
+            "type": "status",
+            "stage": "intent",
+            "intent": state["intent"],
+            "capability": cap.name,
+            "capability_label": cap.label,
+            "status_message": cap.status_message,
+            "detected_language": state["detected_language"],
+        }
 
         t0 = time.perf_counter()
         u2 = _node_safety_gate(state)
@@ -313,6 +338,8 @@ class TwiggyGenieAgent:
 
         t0 = time.perf_counter()
         tool_events: list[dict[str, Any]] = []
+        if cap.name == "website_support" and state.get("intent") != "out_of_scope":
+            yield {"type": "status", "stage": "knowledge_retrieval", "status_message": cap.status_message}
         u3 = _node_execute_tools(state, event_cb=tool_events.append)
         tools_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u3)

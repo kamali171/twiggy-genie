@@ -20,6 +20,7 @@ import RestaurantsView from './pages/RestaurantsView';
 import MenuView from './pages/MenuView';
 import RecommendationsView from './pages/RecommendationsView';
 import RepeatFoodsPage from './pages/RepeatFoodsPage';
+import GroupFoodSharePage from './pages/GroupFoodSharePage';
 import CartView from './pages/CartView';
 import OrderConfirmationView from './pages/OrderConfirmationView';
 import OrderTrackingView from './pages/OrderTrackingView';
@@ -28,8 +29,10 @@ import ProfileView from './pages/ProfileView';
 export default function App() {
   const [view, setView] = useState(() => {
     try {
+      const p = (window.location.pathname || '').toLowerCase();
+      if (p.startsWith('/group-food-share')) return 'groups';
       const saved = sessionStorage.getItem('twiggy_active_view');
-      const allowed = new Set(['home', 'chat', 'discover', 'menu', 'recommendations', 'repeat', 'cart', 'orders', 'profile']);
+      const allowed = new Set(['home', 'chat', 'discover', 'groups', 'menu', 'recommendations', 'repeat', 'cart', 'orders', 'profile']);
       return saved && allowed.has(saved) ? saved : 'home';
     } catch {
       return 'home';
@@ -38,6 +41,12 @@ export default function App() {
   useEffect(() => {
     try {
       if (view && view !== 'confirm') sessionStorage.setItem('twiggy_active_view', view);
+      const p = (window.location.pathname || '').toLowerCase();
+      if (view === 'groups' && !p.startsWith('/group-food-share')) {
+        window.history.replaceState({}, '', '/group-food-share');
+      } else if (view !== 'groups' && p.startsWith('/group-food-share')) {
+        window.history.replaceState({}, '', '/');
+      }
     } catch {
       /* ignore */
     }
@@ -519,6 +528,13 @@ export default function App() {
             repeatIds={repeatIds}
             repeatBusyId={repeatBusyId}
             onToggleRepeat={handleToggleRepeat}
+          />
+        )}
+        {view === 'groups' && (
+          <GroupFoodSharePage
+            user={user}
+            onToast={showToast}
+            onOpenOrders={() => setView('orders')}
           />
         )}
         {view === 'menu' && (

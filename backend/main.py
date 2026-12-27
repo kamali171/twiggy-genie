@@ -29,7 +29,7 @@ logger = logging.getLogger("twiggy_genie.api")
 
 from backend.config import APP_NAME, APP_VERSION, BASE_DIR, CORS_ORIGINS, CORS_ORIGIN_REGEX
 from backend.database import init_db, session_scope
-from backend.routes import account, agent, auth, cart, dishes, eval as eval_route, orders, repeat_foods, restaurants, system
+from backend.routes import account, admin_ai, agent, auth, cart, dishes, eval as eval_route, groups, orders, repeat_foods, restaurants, system
 from backend.services.dataset_loader import import_dataset_to_db
 from mcp_server.server import get_authenticated_mcp_asgi_app, mounted_mcp
 
@@ -103,11 +103,13 @@ app.include_router(eval_route.router)
 app.include_router(auth.router)
 app.include_router(account.router)
 app.include_router(restaurants.router)
+app.include_router(groups.router)
 app.include_router(dishes.router)
 app.include_router(repeat_foods.router)
 app.include_router(cart.router)
 app.include_router(orders.router)
 app.include_router(agent.router)
+app.include_router(admin_ai.router)
 
 # Mount authenticated Streamable HTTP MCP server right at /mcp on the same live URL
 app.mount("/mcp", mcp_asgi_app)

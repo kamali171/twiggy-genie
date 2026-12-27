@@ -17,6 +17,10 @@ import {
   Play,
   Plus,
   Send,
+  Share2,
+  RotateCcw,
+  BookOpen,
+  UsersRound,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -528,6 +532,10 @@ export default function ChatView({
           const ev = JSON.parse(line.slice(5).trim());
 
           if (ev.type === 'status') {
+            const label = ev.status_message || `Checking ${ev.capability_label || ev.intent || ev.stage}…`;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === streamMsgId && !m.text ? { ...m, statusMessage: label } : m))
+            );
             setLiveTrace((t) => [...t, `Detected: ${ev.intent || ev.stage}${ev.detected_language ? ` (${ev.detected_language})` : ''}`]);
           } else if (ev.type === 'tool_start') {
             setLiveTrace((t) => [...t, `Running MCP: ${ev.tool}…`]);
@@ -568,6 +576,10 @@ export default function ChatView({
                       llmMode: res.llm_mode,
                       navigateTo: res.navigate_to || null,
                       navigateSection: res.navigate_section || null,
+                      capability: res.capability || null,
+                      sources: res.sources || [],
+                      groupSummary: res.group_summary || null,
+                      statusMessage: null,
                       streaming: false,
                     }
                   : m
@@ -597,8 +609,9 @@ export default function ChatView({
             ? {
                 id: streamMsgId,
                 role: 'assistant',
-                text: `Sorry, something went wrong reaching AI Genie: ${err.message}. Make sure the FastAPI backend is running on port 8000.`,
+                text: `Sorry, something went wrong reaching AI Genie: ${err.message}.`,
                 isError: true,
+                retryPrompt: trimmed,
                 streaming: false,
               }
             : m
@@ -965,7 +978,7 @@ export default function ChatView({
                       >
                         {m.text ? renderBoldText(m.text) : (
                           <span className="inline-flex items-center gap-1.5 text-xs text-forest-700">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working…
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {m.statusMessage || 'Thinking…'}
                           </span>
                         )}
                       </div>
@@ -1010,6 +1023,37 @@ export default function ChatView({
                               {isSpeaking ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-2.5 w-2.5" />}
                               <span className="sr-only sm:not-sr-only">{isSpeaking ? 'Stop' : 'Speak'}</span>
                             </button>
+
+                            {!isUser && !m.isGreeting && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const plain = (m.text || '').replace(/\*\*/g, '');
+                                  if (navigator.share) {
+                                    navigator.share({ title: 'Twiggy Genie', text: plain }).catch(() => {});
+                                  } else {
+                                    handleCopyMessage(msgId, m.text);
+                                  }
+                                }}
+                                title="Share response"
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium text-forest-800 hover:bg-cream-200 transition"
+                              >
+                                <Share2 className="h-3 w-3" />
+                                <span className="sr-only sm:not-sr-only">Share</span>
+                              </button>
+                            )}
+
+                            {m.isError && m.retryPrompt && (
+                              <button
+                                type="button"
+                                onClick={() => sendMessage(m.retryPrompt)}
+                                title="Retry question"
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 transition"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>Retry</span>
+                              </button>
+                            )}
 
                             {!isUser && !m.isGreeting && (
                               <>
@@ -1213,13 +1257,84 @@ export default function ChatView({
                     )}
 
                     {m.order && (
-                      <button
-                        onClick={onGoToOrders}
-                        className="inline-flex items-center gap-2 rounded-full bg-emerald-100 px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-200 transition"
-                      >
-                        <CheckCircle2 className="h-4 w-4" />
-                        Track Order {m.order.id} ({m.order.status.replace(/_/g, ' ')}) →
-                      </button>
+                      <div className="w-full max-w-md rounded-2xl border border-emerald-200 bg-emerald-50/90 p-3 shadow-sm flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-950 truncate">
+                            Order {m.order.id} • {m.order.status.replace(/_/g, ' ')}
+                          </div>
+                          <div className="text-[11px] text-emerald-900/80">
+                            {m.order.restaurant_name} • ₹{Number(m.order.total_amount || 0).toFixed(2)} • ETA ~{m.order.eta_minutes}m
+                          </div>
+                        </div>
+                        <button
+                          onClick={onGoToOrders}
+                          className="shrink-0 rounded-full bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-900 transition"
+                        >
+                          Track →
+                        </button>
+                      </div>
+                    )}
+
+                    {m.groupSummary?.groups?.length > 0 && (
+                      <div className="w-full rounded-2xl border border-forest-900/12 bg-cream-50/90 p-3 space-y-2 shadow-sm">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-forest-950">
+                          <span className="inline-flex items-center gap-1.5">
+                            <UsersRound className="h-3.5 w-3.5 text-forest-700" />
+                            Group Food Share Summary
+                          </span>
+                          <span className="rounded-full bg-forest-800/10 px-2 py-0.5 text-[10px] text-forest-900">
+                            {m.groupSummary.active_groups} active / {m.groupSummary.total_groups} total
+                          </span>
+                        </div>
+                        <div className="grid gap-1.5 sm:grid-cols-2">
+                          {m.groupSummary.groups.map((g) => (
+                            <div key={g.id} className="rounded-xl border border-forest-900/10 bg-white px-2.5 py-2 text-[11px]">
+                              <div className="flex items-center justify-between gap-1 font-semibold text-forest-950">
+                                <span className="truncate">{g.name}</span>
+                                <span className="shrink-0 text-[9px] uppercase rounded-full bg-limeaccent-400/35 px-1.5 py-0.5 text-forest-950">
+                                  {g.status}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-forest-800/75 truncate">
+                                {g.restaurant_name} • {g.participant_count}/{g.max_participants} members • ₹{Number(g.food_subtotal || 0).toFixed(0)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {m.cart?.items?.length > 0 && !m.orderPreview && m.intent === 'view_cart' && (
+                      <div className="w-full max-w-md rounded-2xl border border-forest-900/12 bg-cream-50/90 p-3 space-y-1.5 shadow-sm">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-forest-950">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShoppingBag className="h-3.5 w-3.5 text-forest-700" />
+                            Cart Summary ({m.cart.item_count} item{m.cart.item_count === 1 ? '' : 's'})
+                          </span>
+                          <span>₹{Number(m.cart.total_amount || 0).toFixed(2)}</span>
+                        </div>
+                        <div className="text-[10px] text-forest-800/80">
+                          {m.cart.restaurant_name} • Subtotal ₹{Number(m.cart.subtotal || 0).toFixed(2)} + GST ₹{Number(m.cart.tax_amount || 0).toFixed(2)}
+                        </div>
+                      </div>
+                    )}
+
+                    {m.sources?.length > 0 && (
+                      <div className="w-full flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-forest-800/70">
+                          <BookOpen className="h-3 w-3" /> Sources:
+                        </span>
+                        {m.sources.map((src, sIdx) => (
+                          <span
+                            key={`${src.doc_id}_${sIdx}`}
+                            title={src.snippet || src.title}
+                            className="inline-flex items-center gap-1 rounded-full border border-forest-900/12 bg-cream-100 px-2 py-0.5 text-[10px] font-medium text-forest-900"
+                          >
+                            {src.title}
+                            <span className="text-forest-700/70">v{src.version} • {Math.round((src.score || 0) * 100)}%</span>
+                          </span>
+                        ))}
+                      </div>
                     )}
 
                     {m.navigateTo && onNavigate && !m.order && (
@@ -1239,6 +1354,7 @@ export default function ChatView({
                           : ({
                               home: 'Home',
                               discover: 'Discover',
+                              groups: 'Group Food Share',
                               recommendations: 'For You',
                               repeat: 'Repeat Foods',
                               cart: 'Cart',

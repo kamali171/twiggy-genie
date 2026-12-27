@@ -282,12 +282,64 @@ def _extract_order_statuses(low: str) -> list[str]:
     return found
 
 
+def _extract_group_name_candidate(raw_text: str, memory: dict[str, Any]) -> str | None:
+    """Match an existing group name from conversation memory or extract an explicit name phrase."""
+    low = (raw_text or "").lower()
+    # 1. Exact match against group names remembered from earlier turns
+    for name in sorted((memory.get("last_group_names") or []), key=len, reverse=True):
+        if name and name.lower() in low:
+            return name
+    if memory.get("active_group_name") and memory["active_group_name"].lower() in low:
+        return memory["active_group_name"]
+    # 2. Explicit phrase like "Who joined Friday Lunch?" / "details of Team Dinner" / "cart for Office Lunch"
+    m = re.search(
+        r"\b(?:who joined|who is in|who'?s in|members (?:of|in)|details (?:of|for|about)|"
+        r"cart (?:of|for)|total (?:of|for)|bill (?:of|for)|budget (?:of|for)|"
+        r"invite (?:for|code for|link for)|qr (?:code )?for|status (?:of|for)|"
+        r"contributions (?:of|for|in)|show group|open group)\s+([A-Za-z0-9][A-Za-z0-9\s&'_-]{1,40})[?.!]*$",
+        (raw_text or "").strip(),
+        re.IGNORECASE,
+    )
+    if m:
+        cand = m.group(1).strip(" ?.!,")
+        stop = {
+            "group", "my group", "our group", "the group", "this group", "that group",
+            "food share", "group food share", "it", "there", "active groups", "my groups",
+            "me", "us", "everyone", "today", "now",
+        }
+        if cand.lower() not in stop and len(cand) >= 2:
+            return cand
+    return None
+
+
+def _is_group_followup_context(memory: dict[str, Any]) -> bool:
+    return bool(
+        memory.get("active_group_id")
+        or memory.get("last_group_names")
+        or (memory.get("active_intent") or "") in _GROUP_INTENTS
+    )
+
+
+_GROUP_INTENTS = frozenset({
+    "count_my_groups",
+    "list_active_groups",
+    "list_my_groups",
+    "list_group_members",
+    "get_group_contributions",
+    "get_group_cart",
+    "group_budget_status",
+    "group_order_status",
+    "get_group_invitation",
+    "get_group_details",
+})
+
+
 def classify_website_intent(
     raw_text: str,
     profile: dict[str, Any],
     memory: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Fast, accurate detection of website-specific intents (spending, repeat foods, orders, menu stats, nav, help, prefs, address, price)."""
+    """Fast, accurate detection of website-specific intents (groups, spending, repeat foods, orders, menu stats, nav, help, prefs, address, price)."""
     low = (raw_text or "").lower().strip()
     mem = memory or {}
     extra: dict[str, Any] = {}
@@ -298,6 +350,89 @@ def classify_website_intent(
             if any(k in low for k in kws):
                 extra["help_topic"] = topic
                 return "website_help", extra
+
+    # 1-grp. Group Food Share intents (BEFORE generic order/cart/count/restaurant fallthroughs!)
+    has_group_word = bool(re.search(
+        r"\b(groups?|food\s*share|group\s*food\s*share|group\s*order|shared\s*cart|cost\s*split|split\s*bill|qr\s*code|invite\s*code|invite\s*link|invitation\s*code|"
+        r"who\s+joined|who\s+is\s+in\s+(?:the|my|our)?\s*\w+|members?\s+(?:of|in)\s+\w+)\b",
+        low,
+    ))
+    has_group_ctx = _is_group_followup_context(mem)
+    matched_group_name = _extract_group_name_candidate(raw_text, mem)
+    if matched_group_name and (matched_group_name.lower() in {n.lower() for n in (mem.get("last_group_names") or [])} or (mem.get("active_group_name") or "").lower() == matched_group_name.lower()):
+        has_group_word = True
+
+    if has_group_word or (has_group_ctx and re.search(
+        r"\b(how many members|how many people|who joined|who is in|who'?s in|yaru irukanga|which restaurant did we|"
+        r"what restaurant did we|our restaurant|our total|our bill|our cart|our budget|budget left|"
+        r"who added|who submitted|contribution|contributions|invite code|share link|qr code|order status|group status|"
+        r"the first one|the second one|the third one|the last one|first group|second group|third group|last group)\b",
+        low,
+    )):
+        # Ordinal group resolution ("How many people joined the first one?", "details of the second one")
+        m_ord_grp = re.search(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|last)\s+(?:one|group)\b", low)
+        last_gids = mem.get("last_group_ids") or []
+        last_gnames = mem.get("last_group_names") or []
+        if m_ord_grp and last_gids:
+            ord_word = m_ord_grp.group(1)
+            ord_map = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "last": -1}
+            idx = ord_map.get(ord_word, 0)
+            if (-len(last_gids) <= idx < len(last_gids)):
+                extra["group_id"] = last_gids[idx]
+                if idx < len(last_gnames) and idx >= -len(last_gnames):
+                    extra["group_name"] = last_gnames[idx]
+        elif matched_group_name and not re.search(r"\b(first|1st|second|2nd|third|3rd|last)\s+(?:one|group)\b", matched_group_name.lower()):
+            extra["group_name"] = matched_group_name
+        elif mem.get("active_group_id"):
+            extra["group_id"] = mem["active_group_id"]
+            if mem.get("active_group_name"):
+                extra["group_name"] = mem["active_group_name"]
+
+        # Invitation / QR code / invite link
+        if re.search(r"\b(invite|invitation|invite code|invite link|qr code|qr|share code|join code)\b", low):
+            return "get_group_invitation", extra
+        # Members / who joined (English + Tamil/Tanglish: "en group la yaru irukanga")
+        if re.search(r"\b(members?|participants?|who joined|who is in|who'?s in|yaru irukanga|yaru|yaaru|how many people|how many members)\b", low):
+            return "list_group_members", extra
+        # Contributions / who added items / submitted
+        if re.search(r"\b(contributions?|who added|who submitted|who ordered what|participant items?)\b", low):
+            return "get_group_contributions", extra
+        # Budget status
+        if re.search(r"\b(budget|remaining budget|budget left|over budget|within budget)\b", low):
+            return "group_budget_status", extra
+        # Shared cart / total / bill / cost split
+        if re.search(r"\b(cart|shared cart|total|bill|split|cost split|payable|how much|amount|subtotal|charges)\b", low):
+            return "get_group_cart", extra
+        # Order status / which restaurant selected
+        if re.search(r"\b(which restaurant|what restaurant|restaurant did we|selected restaurant|order status|group order|placed|deadline|status|delivery|pickup)\b", low):
+            if re.search(r"\b(how many|count|number of|ethana)\b", low) and "group" in low and not matched_group_name and "which restaurant" not in low:
+                pass
+            else:
+                return "group_order_status", extra
+        # Count my groups (English + Tamil/Tanglish: "naan create panna group ethana", "ethana group iruku")
+        if re.search(r"\b(how many|count|number of|total|ethana|eththana|evlo|evalo|kitne)\b", low):
+            if re.search(r"\b(create panna|created|host|hosted|i created|my own)\b", low):
+                extra["created_only"] = True
+            if "active" in low or "open" in low:
+                extra["active_only"] = True
+            return "count_my_groups", extra
+        # Active groups
+        if re.search(r"\b(active|open|ongoing|current)\b", low) and re.search(r"\b(groups?|food\s*share)\b", low):
+            extra["active_only"] = True
+            return "list_active_groups", extra
+        # Explicit group details when a specific group is named
+        if matched_group_name or re.search(r"\b(group details?|details? of|info about|about my group|open group|show group)\b", low):
+            if re.search(r"\b(all my groups|my groups|list.*groups|show my.*groups|food groups)\b", low) and not matched_group_name:
+                return "list_my_groups", extra
+            return "get_group_details", extra
+        # List all my groups ("show my food groups", "my groups", "list groups")
+        if re.search(r"\b(show|list|view|get|display|all|my|food)\b", low):
+            return "list_my_groups", extra
+        return "list_my_groups", extra
+
+    # 1a-tam. Tanglish / Tamil order tracking ("en order enga iruku", "order status enna")
+    if re.search(r"\b(order enga|enga iruku|order status enna)\b", low) and "order" in low:
+        return "track_order", extra
 
     # 1a-orders: ANY direct order-list / status-filtered order query (supports MULTIPLE statuses like "DELIVERED and CANCELLED"!)
     if (
@@ -611,7 +746,7 @@ def classify_website_intent(
                 or cuisine_v is not None
             ):
                 return "price_range_search", extra
-            if price_c.get("max_price") is not None and re.search(r"\b(food|dish|dishes|items?|meal|meals|eat|show|find|give)\b", low):
+            if price_c.get("max_price") is not None and re.search(r"\b(food|dish|dishes|items?|meal|meals|eat|show|find|give|suggest|recommend|pannu)\b", low):
                 return "price_range_search", extra
 
     return None, extra
@@ -629,13 +764,305 @@ def execute_website_intent(
     """Execute website-aware intents using real MCP_TOOL_REGISTRY tools. Returns updates dict or None."""
     updates: dict[str, Any] = {}
 
+    # ---------- Group Food Share Intents (REAL Neon PostgreSQL via group_service + MCP) ----------
+    if intent in ("count_my_groups", "list_active_groups", "list_my_groups"):
+        active_only = bool(entities.get("active_only") or intent == "list_active_groups")
+        # Single MCP round-trip: fetch all user groups once and derive active/hosted subsets in memory
+        res = call_mcp(state, "list_my_groups", event_cb, active_only=False, user_id=user_id)
+        if not res.get("ok"):
+            updates["reply"] = f"Could not retrieve your Group Food Share groups right now: {res.get('error')}"
+            return updates
+        all_groups = res.get("groups") or []
+        active_statuses = {"CREATED", "OPEN", "CLOSING_SOON", "LOCKED", "CHECKOUT_PENDING"}
+        groups = [g for g in all_groups if g.get("status") in active_statuses] if active_only else all_groups
+        stats = res.get("stats") or {}
+        total_cnt = int(res.get("total_count") or len(all_groups))
+        active_cnt = int(res.get("active_count") or stats.get("active_groups") or sum(1 for g in all_groups if g.get("status") in active_statuses))
+        hosted_groups = [g for g in all_groups if g.get("my_role") == "host" or g.get("host_user_id") == user_id]
+        created_cnt = len(hosted_groups)
+
+        # Save real group memory for multi-turn & ordinal follow-ups ("How many people joined the first one?", "Which restaurant did we select?")
+        ctx = dict(state.get("active_context") or {})
+        target_pool = groups if groups else all_groups
+        if target_pool:
+            ctx["active_group_id"] = target_pool[0]["id"]
+            ctx["active_group_name"] = target_pool[0]["name"]
+            ctx["last_group_ids"] = [g["id"] for g in target_pool if g.get("id")]
+            ctx["last_group_names"] = [g["name"] for g in target_pool if g.get("name")]
+        updates["active_context"] = ctx
+        updates["navigate_to"] = "groups"
+        updates["group_summary"] = {
+            "total_groups": total_cnt,
+            "active_groups": active_cnt,
+            "hosted_groups": created_cnt,
+            "completed_orders": int(stats.get("completed_group_orders") or 0),
+            "groups": [
+                {
+                    "id": g["id"],
+                    "name": g["name"],
+                    "status": g["status"],
+                    "restaurant_name": (g.get("restaurant") or {}).get("name") or "Unknown",
+                    "participant_count": g["participant_count"],
+                    "max_participants": g["max_participants"],
+                    "food_subtotal": float(g.get("food_subtotal") or 0),
+                    "my_role": g.get("my_role", "member"),
+                }
+                for g in (groups if active_only else all_groups)[:6]
+            ],
+        }
+
+        if total_cnt == 0:
+            updates["reply"] = (
+                "You currently have **0 Group Food Share groups**. "
+                "Open **Group Food Share** to create a group or join one with an invite code."
+            )
+            return updates
+
+        if intent == "count_my_groups":
+            if entities.get("created_only"):
+                lines = [
+                    f"You created **{created_cnt}** Group Food Share group{'s' if created_cnt != 1 else ''} "
+                    f"(out of **{total_cnt}** total joined, **{active_cnt}** active)."
+                ]
+                shown = hosted_groups[:8]
+            elif active_only:
+                lines = [
+                    f"You have **{active_cnt} active** Group Food Share group{'s' if active_cnt != 1 else ''} "
+                    f"(**{total_cnt}** total, **{created_cnt}** hosted by you)."
+                ]
+                shown = groups[:8]
+            else:
+                lines = [
+                    f"You have **{total_cnt}** Group Food Share group{'s' if total_cnt != 1 else ''} "
+                    f"(**{active_cnt}** active, **{created_cnt}** hosted by you, "
+                    f"**{int(stats.get('completed_group_orders') or 0)}** completed order{'s' if int(stats.get('completed_group_orders') or 0) != 1 else ''})."
+                ]
+                shown = all_groups[:8]
+            for g in shown:
+                rest_name = (g.get("restaurant") or {}).get("name") or "Unknown"
+                lines.append(
+                    f"- **{g['name']}** — {rest_name} | {g['participant_count']}/{g['max_participants']} members | "
+                    f"Subtotal: ₹{float(g.get('food_subtotal') or 0):.2f} | **{g['status']}** ({g.get('my_role', 'member')})"
+                )
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        # list_active_groups / list_my_groups
+        if not groups:
+            updates["reply"] = (
+                f"You have **0 active** Group Food Share groups right now "
+                f"(you have **{total_cnt}** total historical group{'s' if total_cnt != 1 else ''})."
+            )
+            return updates
+        label = "active Group Food Share group" if active_only else "Group Food Share group"
+        lines = [f"Your {label}{'s' if len(groups) != 1 else ''} (**{len(groups)}**):"]
+        for g in groups[:10]:
+            rest_name = (g.get("restaurant") or {}).get("name") or "Unknown"
+            role_lbl = "Host" if g.get("my_role") == "host" else "Member"
+            lines.append(
+                f"- **{g['name']}** — {rest_name} | **{g['participant_count']}/{g['max_participants']}** members | "
+                f"Subtotal: ₹{float(g.get('food_subtotal') or 0):.2f} | **{g['status']}** ({role_lbl})"
+            )
+        updates["reply"] = "\n".join(lines)
+        return updates
+
+    if intent in (
+        "get_group_details",
+        "list_group_members",
+        "get_group_contributions",
+        "get_group_cart",
+        "group_budget_status",
+        "group_order_status",
+        "get_group_invitation",
+    ):
+        gid = entities.get("group_id")
+        gname = entities.get("group_name")
+        # If user asked for a named group that doesn't exist, check explicitly without silently substituting another group!
+        if gname and not gid:
+            all_res = call_mcp(state, "list_my_groups", event_cb, active_only=False, user_id=user_id)
+            if not all_res.get("ok"):
+                updates["reply"] = f"Could not access your groups right now: {all_res.get('error')}"
+                return updates
+            all_groups = all_res.get("groups") or []
+            if not all_groups:
+                updates["reply"] = "You currently have **0 Group Food Share groups**. Open **Group Food Share** to create or join one."
+                return updates
+            low_gn = gname.strip().lower()
+            exact_hit = next((g for g in all_groups if (g.get("name") or "").lower() == low_gn), None)
+            partial_hits = [g for g in all_groups if low_gn in (g.get("name") or "").lower()]
+            if exact_hit:
+                gid = exact_hit["id"]
+            elif len(partial_hits) == 1:
+                gid = partial_hits[0]["id"]
+            elif len(partial_hits) > 1:
+                names = ", ".join(f"**{g['name']}**" for g in partial_hits[:6])
+                updates["requires_clarification"] = True
+                updates["reply"] = f"I found multiple matching groups: {names}. Which one do you mean?"
+                return updates
+            else:
+                names = ", ".join(f"**{g['name']}**" for g in all_groups[:6])
+                updates["reply"] = (
+                    f"I couldn't find a Group Food Share group named **{gname}** on your account. "
+                    f"Your current groups: {names}."
+                )
+                return updates
+
+        if intent == "get_group_cart":
+            res = call_mcp(state, "get_group_cart", event_cb, group_id=gid, group_name=None if gid else gname, user_id=user_id)
+            if not res.get("ok"):
+                status_c = res.get("status_code")
+                if status_c == 403:
+                    updates["reply"] = "You don't have permission to view that group's shared cart."
+                else:
+                    updates["reply"] = f"Could not load the shared group cart: {res.get('error')}"
+                return updates
+            cart = res.get("cart")
+            if not cart:
+                updates["reply"] = "You don't have any Group Food Share groups yet."
+                return updates
+            ctx = dict(state.get("active_context") or {})
+            ctx["active_group_id"] = res["group_id"]
+            ctx["active_group_name"] = res["group_name"]
+            updates["active_context"] = ctx
+            updates["navigate_to"] = "groups"
+            deliv_txt = "FREE" if float(cart["delivery_fee"]) == 0 else f"₹{float(cart['delivery_fee']):.2f}"
+            lines = [
+                f"**{res['group_name']}** — Shared Cart ({res['restaurant_name']} | Status: **{res['status']}**):",
+                f"- **Items:** {cart['total_items']} across **{cart['participant_count']}** participant{'s' if cart['participant_count'] != 1 else ''}",
+                f"- **Subtotal:** ₹{float(cart['subtotal']):.2f} | **GST:** ₹{float(cart['tax_amount']):.2f} | **Delivery:** {deliv_txt}",
+                f"- **Final Total:** **₹{float(cart['final_total']):.2f}** (Split: {cart['split_method']})",
+            ]
+            for s in (cart.get("splits") or []):
+                lines.append(
+                    f"  - **{s['display_name']}:** food ₹{float(s['food_subtotal']):.2f} + charges ₹{float(s['allocated_charges']):.2f} = **₹{float(s['payable_amount']):.2f}** ({s['payment_status']})"
+                )
+            bi = cart.get("budget_info")
+            if bi:
+                lines.append(
+                    f"- **Budget:** ₹{float(bi['budget']):.2f} | Remaining: ₹{float(bi['remaining']):.2f} ({bi['utilization_pct']}% used)"
+                )
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        res = call_mcp(state, "get_group_details", event_cb, group_id=gid, group_name=None if gid else gname, user_id=user_id)
+        if not res.get("ok"):
+            if res.get("status_code") == 403:
+                updates["reply"] = "You don't have permission to access that group."
+            else:
+                updates["reply"] = f"Could not load group details: {res.get('error')}"
+            return updates
+        grp = res.get("group")
+        if not grp:
+            updates["reply"] = "You don't have any Group Food Share groups yet. Open **Group Food Share** to create or join one."
+            return updates
+
+        ctx = dict(state.get("active_context") or {})
+        ctx["active_group_id"] = grp["id"]
+        ctx["active_group_name"] = grp["name"]
+        updates["active_context"] = ctx
+        updates["navigate_to"] = "groups"
+
+        rest = grp.get("restaurant") or {}
+        cart = grp.get("cart") or {}
+        participants = cart.get("participants") or []
+
+        if intent == "list_group_members":
+            lines = [
+                f"**{grp['name']}** has **{len(participants)} member{'s' if len(participants) != 1 else ''}** "
+                f"(limit: {grp['max_participants']}):"
+            ]
+            for p in participants:
+                role_lbl = "Host" if p.get("role") == "host" else "Member"
+                lines.append(
+                    f"- **{p['display_name']}** ({role_lbl}) — {p.get('contribution_status', 'browsing')} | "
+                    f"{p.get('item_count', 0)} item{'s' if p.get('item_count', 0) != 1 else ''} (₹{float(p.get('subtotal') or 0):.2f})"
+                )
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        if intent == "get_group_contributions":
+            lines = [f"**{grp['name']}** — Participant Contributions ({cart.get('total_items', 0)} total items):"]
+            for p in participants:
+                items = p.get("items") or []
+                if items:
+                    item_txt = ", ".join(f"{it['quantity']}× {it['dish_name']}" for it in items)
+                    lines.append(
+                        f"- **{p['display_name']}** ({p.get('contribution_status', 'pending')}) — ₹{float(p.get('subtotal') or 0):.2f}: {item_txt}"
+                    )
+                else:
+                    lines.append(f"- **{p['display_name']}** ({p.get('contribution_status', 'browsing')}) — no items added yet")
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        if intent == "group_budget_status":
+            bi = cart.get("budget_info")
+            if not bi:
+                updates["reply"] = (
+                    f"**{grp['name']}** does not have a group budget limit set. "
+                    f"Current estimated total: **₹{float(cart.get('final_total') or 0):.2f}**."
+                )
+                return updates
+            state_lbl = "EXCEEDED" if bi.get("exceeded") else "Within budget"
+            lines = [
+                f"**{grp['name']}** — Budget Status (**{state_lbl}**):",
+                f"- **Group Budget:** ₹{float(bi['budget']):.2f} ({'Hard limit' if bi.get('hard_limit') else 'Soft warning'})",
+                f"- **Estimated Total:** ₹{float(bi['estimated_total']):.2f} ({bi['utilization_pct']}% used)",
+                f"- **Remaining:** ₹{float(bi['remaining']):.2f}",
+            ]
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        if intent == "group_order_status":
+            ord_info = grp.get("order")
+            lines = [
+                f"**{grp['name']}** — **{rest.get('name', 'Unknown Restaurant')}** ({rest.get('cuisine', '')}, {rest.get('city', '')})",
+                f"- **Group Status:** **{grp['status']}** | **Fulfillment:** {grp['fulfillment_type']} | **Deadline:** {grp['order_deadline'][:16].replace('T', ' ')} UTC",
+                f"- **Shared Cart Total:** ₹{float(cart.get('final_total') or 0):.2f} ({cart.get('total_items', 0)} items, {len(participants)} members)",
+            ]
+            if ord_info:
+                lines.append(
+                    f"- **Placed Order:** `{ord_info['id']}` — **{ord_info['status']}** | ₹{float(ord_info['total_amount']):.2f} | ETA ~{ord_info['eta_minutes']} min"
+                )
+            else:
+                lines.append("- **Placed Order:** Not placed yet.")
+            updates["reply"] = "\n".join(lines)
+            return updates
+
+        if intent == "get_group_invitation":
+            hint = grp.get("invite_code_hint") or "unavailable"
+            updates["reply"] = (
+                f"**{grp['name']}** — Invite code hint: `{hint}`.\n"
+                "For security, raw invite codes are stored only as SHA-256 hashes and are not exposed in chat. "
+                "Open **Group Food Share → Share / QR** to copy or regenerate the invitation link and QR code."
+            )
+            return updates
+
+        # Default: get_group_details
+        bi = cart.get("budget_info")
+        lines = [
+            f"**{grp['name']}** (`{grp['id']}`) — **{grp['status']}**",
+            f"- **Restaurant:** {rest.get('name', 'Unknown')} ({rest.get('cuisine', '')}, {rest.get('city', '')})",
+            f"- **Host:** {grp.get('host_name')} | **Members:** {len(participants)}/{grp['max_participants']}",
+            f"- **Shared Cart:** {cart.get('total_items', 0)} items | **Final Total:** ₹{float(cart.get('final_total') or 0):.2f} (Split: {grp['split_method']})",
+            f"- **Fulfillment:** {grp['fulfillment_type']} | **Deadline:** {grp['order_deadline'][:16].replace('T', ' ')} UTC",
+        ]
+        if bi:
+            lines.append(f"- **Budget:** ₹{float(bi['budget']):.2f} | Remaining: ₹{float(bi['remaining']):.2f}")
+        if grp.get("order"):
+            lines.append(f"- **Order:** `{grp['order']['id']}` (**{grp['order']['status']}**)")
+        updates["reply"] = "\n".join(lines)
+        return updates
+
     if intent == "website_qa":
+        from ai_agent.knowledge_base import log_unanswered_question, search_website_knowledge
         from ai_agent.website_introspector import answer_any_website_question
+        user_q = state.get("user_message") or ""
         with session_scope() as db:
             from backend.models import User as _User
             u = db.get(_User, user_id)
+            rag_hits = search_website_knowledge(db, query=user_q, top_k=3)
             res = answer_any_website_question(
-                raw_text=state.get("user_message") or "",
+                raw_text=user_q,
                 db=db,
                 user=u,
                 detected_language=state.get("detected_language") or "en-IN",
@@ -644,7 +1071,31 @@ def execute_website_intent(
                 event_cb=event_cb,
                 force_provider=state.get("force_provider"),
             )
+            if not rag_hits and any(p in (res.get("reply") or "").lower() for p in ("not currently supported", "don't have", "unavailable", "cannot answer")):
+                log_unanswered_question(
+                    db,
+                    question=user_q,
+                    user_id=user_id,
+                    session_id=state.get("session_id"),
+                    detected_language=state.get("detected_language") or "en-IN",
+                    intent="website_qa",
+                    reason="no_rag_hit_or_unsupported",
+                )
         updates["reply"] = res["reply"]
+        updates["sources"] = [
+            {
+                "doc_id": h["doc_id"],
+                "title": h["title"],
+                "module_name": h["module_name"],
+                "heading": h["heading"],
+                "source_ref": h["source_ref"],
+                "version": h["version"],
+                "score": h["score"],
+                "snippet": h["snippet"],
+                "retrieval_mode": h["retrieval_mode"],
+            }
+            for h in rag_hits
+        ]
         if res.get("recommendations"):
             updates["recommendations"] = res["recommendations"]
         if res.get("navigate_to"):
@@ -658,8 +1109,26 @@ def execute_website_intent(
         return updates
 
     if intent == "website_help":
-        res = call_mcp(state, "get_website_help", event_cb, topic=entities.get("help_topic") or "overview")
-        updates["reply"] = res.get("help_text") or "Ask me about any Twiggy Genie page or feature."
+        from ai_agent.knowledge_base import search_website_knowledge
+        topic = entities.get("help_topic") or "overview"
+        res = call_mcp(state, "get_website_help", event_cb, topic=topic)
+        with session_scope() as db:
+            rag_hits = search_website_knowledge(db, query=state.get("user_message") or topic, top_k=3, module_hint=topic)
+        updates["sources"] = [
+            {
+                "doc_id": h["doc_id"],
+                "title": h["title"],
+                "module_name": h["module_name"],
+                "heading": h["heading"],
+                "source_ref": h["source_ref"],
+                "version": h["version"],
+                "score": h["score"],
+                "snippet": h["snippet"],
+                "retrieval_mode": h["retrieval_mode"],
+            }
+            for h in rag_hits
+        ]
+        updates["reply"] = res.get("help_text") or (rag_hits[0]["content"] if rag_hits else "Ask me about any Twiggy Genie page or feature.")
         return updates
 
     if intent == "navigate_website":
