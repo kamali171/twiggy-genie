@@ -26,7 +26,7 @@ from ai_agent.language import (
     localize_template_reply,
     normalize_to_english_hints,
 )
-from ai_agent.llm_provider import invoke_llm_with_failover
+from ai_agent.llm_provider import invoke_llm_with_failover, stream_llm_with_failover
 from ai_agent.prompts import (
     ALL_INTENTS,
     SYSTEM_PROMPT,
@@ -572,14 +572,19 @@ def _node_understand_intent(state: AgentState) -> dict[str, Any]:
         "fallback_reason": None,
     }
 
-    # Invoke LLM structured intent classification for open-ended natural-language turns.
-    # Website-exact commands (spending, nav, help, addresses, profile, prefs, orders, repeat foods,
-    # explicit price-range queries) execute deterministically against SQLite/MCP without extra LLM latency.
+    # Invoke LLM structured intent classification only for genuinely open-ended turns.
+    # High-confidence deterministic matches (greetings, website commands, clear restaurant/budget/
+    # order/cart intents) avoid paying an extra sequential LLM round-trip.
+    _SKIP_LLM_INTENT = {
+        "place_order", "view_cart", "clear_cart", "order_preview",
+        "track_order", "cancel_order", "search_restaurants", "restaurant_search",
+        "budget_food_search", "get_menu", "add_to_cart", "repeat_food",
+    }
     should_call_llm = (
         not state.get("confirm_order")
         and ws_intent is None
         and len(raw_text.split()) >= 2
-        and det_intent not in ("place_order", "view_cart", "clear_cart")
+        and det_intent not in _SKIP_LLM_INTENT
     )
     if should_call_llm:
         llm_res = invoke_llm_with_failover(
@@ -1523,6 +1528,8 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "active_provider": active_provider,
         "model": active_model,
         "llm_invoked": bool(llm_res["llm_invoked"] or intent_meta.get("llm_invoked")),
+        "llm_calls": int(bool(llm_res["llm_invoked"])) + int(bool(intent_meta.get("llm_invoked"))),
+        "llm_duration_ms": llm_res.get("duration_ms"),
         "intent": intent,
         "detected_language": lang,
         "selected_tools": selected_tools,
@@ -1535,6 +1542,139 @@ def _node_respond(state: AgentState) -> dict[str, Any]:
         "navigate_section": state.get("navigate_section"),
     }
     return {"reply": final_reply, "llm_mode": llm_mode, "trace": trace}
+
+
+def stream_respond(state: AgentState):
+    """Stream response tokens directly from the LLM provider (true progressive TTFT).
+
+    Yields `("token", text_chunk)` for live UI updates and concludes with `("update", node_dict)`.
+    """
+    t0 = state.get("started_at") or time.perf_counter()
+    if state.get("scope_blocked") or state.get("intent") == "out_of_scope":
+        yield ("token", OUT_OF_SCOPE_REPLY)
+        yield ("update", _node_respond(state))
+        return
+
+    draft = (
+        state.get("clarification_question")
+        if (state.get("requires_clarification") and state.get("clarification_question"))
+        else (state.get("reply") or "How can I help you explore food today?")
+    )
+    flags = state.get("safety_flags") or []
+    lang = state.get("detected_language") or "en-IN"
+    intent = state.get("intent") or "general_food_discovery"
+    intent_meta = state.get("llm_intent_meta") or {}
+
+    _EXACT_DATA_INTENTS = {
+        "website_help", "website_qa", "navigate_website", "get_spending", "get_saved_addresses",
+        "get_profile", "update_preferences", "get_orders", "order_status_count",
+        "get_repeat_foods", "price_range_search", "restaurant_menu_stats",
+        "restaurant_menu_query", "count_dishes", "show_dish_details", "restaurant_search",
+        "view_cart",
+    }
+    loc_filtered = bool((state.get("entities") or {}).get("location_explicitly_requested"))
+
+    if intent in _EXACT_DATA_INTENTS or state.get("llm_mode") in ("live_introspection",):
+        total_ms = round((time.perf_counter() - t0) * 1000, 1)
+        selected_tools = [tc["tool"] for tc in (state.get("tool_calls") or [])]
+        words = draft.split(" ")
+        for i in range(0, len(words), 8):
+            yield ("token", " ".join(words[i : i + 8]) + (" " if i + 8 < len(words) else ""))
+        yield (
+            "update",
+            {
+                "reply": draft,
+                "llm_mode": state.get("llm_mode") or "mcp_direct",
+                "trace": {
+                    "active_provider": None,
+                    "model": None,
+                    "llm_invoked": False,
+                    "llm_calls": 0,
+                    "ttft_ms": 0.0,
+                    "intent": intent,
+                    "detected_language": lang,
+                    "selected_tools": selected_tools,
+                    "fallback_used": False,
+                    "fallback_reason": None,
+                    "duration_ms": total_ms,
+                    "weather_used": False,
+                    "location_filtered": loc_filtered,
+                    "navigate_to": state.get("navigate_to"),
+                    "navigate_section": state.get("navigate_section"),
+                },
+            },
+        )
+        return
+
+    llm_meta: dict[str, Any] = {}
+    emitted_any = False
+    for kind, val in stream_llm_with_failover(
+        [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(
+                content=build_phrasing_prompt(
+                    state.get("user_message", ""),
+                    draft,
+                    flags,
+                    lang,
+                    weather_context=state.get("weather"),
+                    intent=intent,
+                )
+            ),
+        ],
+        force_provider=state.get("force_provider"),
+        purpose="response_phrasing_stream",
+    ):
+        if kind == "token":
+            emitted_any = True
+            yield ("token", val)
+        elif kind == "meta":
+            llm_meta = val
+
+    if llm_meta.get("ok"):
+        final_reply = llm_meta["content"]
+        llm_mode = f"{llm_meta['provider']}:{llm_meta['model']}"
+        active_provider = llm_meta["provider"]
+        active_model = llm_meta["model"]
+        fallback_used = bool(llm_meta["fallback_used"] or intent_meta.get("fallback_used"))
+        fallback_reason = llm_meta.get("fallback_reason") or intent_meta.get("fallback_reason")
+    else:
+        final_reply = draft
+        if not emitted_any:
+            yield ("token", draft)
+        llm_mode = "deterministic_fallback"
+        active_provider = intent_meta.get("provider")
+        active_model = intent_meta.get("model")
+        fallback_used = True
+        fallback_reason = llm_meta.get("fallback_reason") or intent_meta.get("fallback_reason") or "provider_unavailable"
+
+    total_ms = round((time.perf_counter() - t0) * 1000, 1)
+    selected_tools = [tc["tool"] for tc in (state.get("tool_calls") or [])]
+    yield (
+        "update",
+        {
+            "reply": final_reply,
+            "llm_mode": llm_mode,
+            "trace": {
+                "active_provider": active_provider,
+                "model": active_model,
+                "llm_invoked": bool(llm_meta.get("llm_invoked") or intent_meta.get("llm_invoked")),
+                "llm_calls": int(bool(llm_meta.get("llm_invoked"))) + int(bool(intent_meta.get("llm_invoked"))),
+                "ttft_ms": llm_meta.get("ttft_ms"),
+                "llm_duration_ms": llm_meta.get("duration_ms"),
+                "intent": intent,
+                "detected_language": lang,
+                "selected_tools": selected_tools,
+                "fallback_used": fallback_used,
+                "fallback_reason": fallback_reason,
+                "duration_ms": total_ms,
+                "weather_used": bool((state.get("weather") or {}).get("available")),
+                "location_filtered": loc_filtered,
+                "navigate_to": state.get("navigate_to"),
+                "navigate_section": state.get("navigate_section"),
+            },
+        },
+    )
 
 
 def _format_cart_reply(cart: dict[str, Any] | None, lang: str = "en-IN") -> str:

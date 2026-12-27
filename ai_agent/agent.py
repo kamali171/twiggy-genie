@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session
 
 from ai_agent.graph import (
     _node_execute_tools,
-    _node_respond,
     _node_safety_gate,
     _node_understand_intent,
     build_agent_graph,
+    stream_respond,
 )
 from backend.models import Conversation, ConversationTurn, MessageFeedback, User
 from backend.services.auth_service import user_to_profile_dict
@@ -49,7 +49,7 @@ class TwiggyGenieAgent:
     def __init__(self) -> None:
         self._graph = build_agent_graph()
 
-    def _load_context(self, db: Session, session_id: str, user_id: str, limit: int = 20) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _load_context(self, db: Session, session_id: str, user_id: str, limit: int = 12) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         rows = db.scalars(
             select(ConversationTurn)
             .where(ConversationTurn.session_id == session_id, ConversationTurn.user_id == user_id)
@@ -160,7 +160,7 @@ class TwiggyGenieAgent:
                 conv.updated_at = now
                 conv.last_message_at = now
 
-        db.add(
+        db.add_all([
             ConversationTurn(
                 id=str(uuid.uuid4()),
                 session_id=sid,
@@ -169,9 +169,7 @@ class TwiggyGenieAgent:
                 content=message,
                 metadata_json=json.dumps({"detected_language": result.get("detected_language")}),
                 created_at=now,
-            )
-        )
-        db.add(
+            ),
             ConversationTurn(
                 id=assistant_msg_id,
                 session_id=sid,
@@ -198,8 +196,8 @@ class TwiggyGenieAgent:
                     default=str,
                 ),
                 created_at=now,
-            )
-        )
+            ),
+        ])
         db.commit()
         return assistant_msg_id
 
@@ -282,7 +280,10 @@ class TwiggyGenieAgent:
         if override_profile:
             profile.update({k: v for k, v in override_profile.items() if v is not None})
 
+        t_start = time.perf_counter()
+        t0 = t_start
         history, memory = self._load_context(db, sid, user.id)
+        context_load_ms = round((time.perf_counter() - t0) * 1000, 1)
         state: dict[str, Any] = {
             "session_id": sid,
             "user_id": user.id,
@@ -295,35 +296,58 @@ class TwiggyGenieAgent:
             "high_value_confirmed": high_value_confirmed,
             "confirmation_token": confirmation_token,
             "force_provider": force_provider,
-            "started_at": time.perf_counter(),
+            "started_at": t_start,
         }
 
+        t0 = time.perf_counter()
         u1 = _node_understand_intent(state)
+        intent_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u1)
         yield {"type": "status", "stage": "intent", "intent": state["intent"], "detected_language": state["detected_language"]}
 
+        t0 = time.perf_counter()
         u2 = _node_safety_gate(state)
+        safety_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u2)
         yield {"type": "status", "stage": "safety", "safety_flags": state.get("safety_flags", [])}
 
+        t0 = time.perf_counter()
         tool_events: list[dict[str, Any]] = []
         u3 = _node_execute_tools(state, event_cb=tool_events.append)
+        tools_ms = round((time.perf_counter() - t0) * 1000, 1)
         state.update(u3)
         for ev in tool_events:
             yield ev
 
-        u4 = _node_respond(state)
-        state.update(u4)
+        # True progressive LLM token streaming (real TTFT instead of buffering the full reply)
+        t0 = time.perf_counter()
+        first_token_ms: float | None = None
+        for kind, val in stream_respond(state):
+            if kind == "token":
+                if first_token_ms is None:
+                    first_token_ms = round((time.perf_counter() - t_start) * 1000, 1)
+                yield {"type": "token", "text": val}
+            elif kind == "update":
+                state.update(val)
+        respond_ms = round((time.perf_counter() - t0) * 1000, 1)
 
+        t0 = time.perf_counter()
         msg_id = self._persist_turn(db, sid, user.id, message, state)
+        persist_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+        trace = dict(state.get("trace") or {})
+        trace["timings_ms"] = {
+            "context_load": context_load_ms,
+            "intent": intent_ms,
+            "safety": safety_ms,
+            "tools": tools_ms,
+            "respond": respond_ms,
+            "persist": persist_ms,
+            "ttft": first_token_ms,
+            "total": round((time.perf_counter() - t_start) * 1000, 1),
+        }
+        state["trace"] = trace
         payload = self._format_response(sid, state, message_id=msg_id)
-
-        words = payload["reply"].split(" ")
-        chunk_size = 5
-        for i in range(0, len(words), chunk_size):
-            piece = " ".join(words[i : i + chunk_size]) + (" " if i + chunk_size < len(words) else "")
-            yield {"type": "token", "text": piece}
-
         yield {"type": "final", "data": payload}
 
     def clear_session(self, db: Session, user_id: str, session_id: str) -> None:

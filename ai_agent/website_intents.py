@@ -19,6 +19,41 @@ from backend.models import Restaurant
 from backend.services.safety import CITY_COORDS, normalize_allergens
 
 _RESTAURANT_CACHE: list[tuple[str, str, str]] = []  # (id, name, city)
+_DISH_BASE_CACHE: list[str] = []
+_DISH_WORD_CACHE: list[str] = []
+_CUISINE_CACHE: list[str] = []
+
+
+def _get_catalog_dish_tokens() -> tuple[list[str], list[str]]:
+    global _DISH_BASE_CACHE, _DISH_WORD_CACHE
+    if _DISH_BASE_CACHE and _DISH_WORD_CACHE:
+        return _DISH_BASE_CACHE, _DISH_WORD_CACHE
+    with session_scope() as db:
+        from backend.models import Dish
+        all_names = db.scalars(select(Dish.name)).all()
+    bases: set[str] = set()
+    word_set: set[str] = set()
+    stop_words = {"with", "from", "style", "bowl", "mini", "special", "regular", "large", "combo", "fresh", "sweet", "spicy"}
+    for nm in all_names:
+        base = re.sub(r"\s*\([^)]*\)\s*", "", nm or "").strip().lower()
+        if len(base) >= 3:
+            bases.add(base)
+            for tok in re.findall(r"[a-z]+", base):
+                if len(tok) >= 4 and tok not in stop_words:
+                    word_set.add(tok)
+    _DISH_BASE_CACHE = sorted(bases, key=len, reverse=True)
+    _DISH_WORD_CACHE = sorted(word_set, key=len, reverse=True)
+    return _DISH_BASE_CACHE, _DISH_WORD_CACHE
+
+
+def _get_catalog_cuisines() -> list[str]:
+    global _CUISINE_CACHE
+    if _CUISINE_CACHE:
+        return _CUISINE_CACHE
+    with session_scope() as db:
+        cuisines = db.scalars(select(Restaurant.cuisine).distinct()).all()
+    _CUISINE_CACHE = sorted({x.strip() for x in cuisines if x and x.strip()}, key=len, reverse=True)
+    return _CUISINE_CACHE
 
 
 def _get_catalog_restaurants() -> list[tuple[str, str, str]]:
@@ -36,21 +71,8 @@ def _get_catalog_restaurants() -> list[tuple[str, str, str]]:
 
 
 def _extract_food_query_tokens(low: str) -> str | None:
-    """Extract specific dish/descriptor query from SQLite dish names dynamically (no hardcoded food lists!)."""
-    # Check common multi-word and single-word substrings present in real dish names
-    with session_scope() as db:
-        from backend.models import Dish
-        all_names = db.scalars(select(Dish.name)).all()
-    bases: set[str] = set()
-    word_set: set[str] = set()
-    for nm in all_names:
-        base = re.sub(r"\s*\([^)]*\)\s*", "", nm or "").strip().lower()
-        if len(base) >= 3:
-            bases.add(base)
-            # handle simple plurals like "brownies" -> "brownie"
-            for tok in re.findall(r"[a-z]+", base):
-                if len(tok) >= 4 and tok not in {"with", "from", "style", "bowl", "mini", "special", "regular", "large", "combo", "fresh", "sweet", "spicy"}:
-                    word_set.add(tok)
+    """Extract specific dish/descriptor query from cached SQL dish names dynamically (no hardcoded food lists!)."""
+    sorted_bases, sorted_words = _get_catalog_dish_tokens()
 
     norm_low = re.sub(r"\bbrownies\b", "brownie", low)
     norm_low = re.sub(r"\bbiryanis\b", "biryani", norm_low)
@@ -61,11 +83,11 @@ def _extract_food_query_tokens(low: str) -> str | None:
     norm_low = re.sub(r"\bpaneers\b", "paneer", norm_low)
 
     # Longest exact base dish name match first (e.g. "chocolate brownie", "gulab jamun", "chicken biryani")
-    for b in sorted(bases, key=len, reverse=True):
+    for b in sorted_bases:
         if re.search(rf"\b{re.escape(b)}\b", norm_low):
             return b
     # Otherwise match meaningful descriptor word (e.g. "chocolate", "crispy", "paneer")
-    for w in sorted(word_set, key=len, reverse=True):
+    for w in sorted_words:
         if re.search(rf"\b{re.escape(w)}\b", norm_low):
             return w
     return None
@@ -102,9 +124,7 @@ def _extract_explicit_allergens(low: str) -> list[str]:
 def _extract_cuisine_from_text(low: str) -> str | None:
     if any(w in low for w in _SWEET_WORDS):
         return "Desserts"
-    with session_scope() as db:
-        cuisines = db.scalars(select(Restaurant.cuisine).distinct()).all()
-    for c in sorted({x.strip() for x in cuisines if x and x.strip()}, key=len, reverse=True):
+    for c in _get_catalog_cuisines():
         if c.lower() in low:
             return c
     if re.search(r"\b(snacks?|crispy|chaat|street\s*food)\b", low):

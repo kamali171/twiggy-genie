@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -126,11 +126,12 @@ def list_message_feedback(
 @router.post("/chat", response_model=ChatResponse)
 def chat_with_genie(
     payload: ChatRequest,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return agent_instance.chat(
+        res = agent_instance.chat(
             db=db,
             user=current_user,
             message=payload.message,
@@ -141,6 +142,12 @@ def chat_with_genie(
             confirmation_token=payload.confirmation_token,
             override_profile=payload.override_profile,
         )
+        tr = res.get("trace") or {}
+        if tr.get("duration_ms") is not None:
+            response.headers["X-AI-Total-Ms"] = str(tr["duration_ms"])
+        response.headers["X-AI-Provider"] = str(tr.get("active_provider") or res.get("llm_mode") or "none")
+        response.headers["X-AI-LLM-Calls"] = str(tr.get("llm_calls", 0))
+        return res
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"AI agent error: {exc}") from exc
 
@@ -173,7 +180,7 @@ def stream_chat_with_genie(
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

@@ -425,6 +425,15 @@ def tool_search_available_dishes(
                     Dish.name.ilike(ql) | Restaurant.cuisine.ilike(ql) | Restaurant.name.ilike(ql)
                 )
 
+            if diet == "nonveg":
+                stmt = stmt.where(Dish.veg_type == "nonveg")
+            elif diet in {"veg", "vegetarian"}:
+                stmt = stmt.where(Dish.veg_type == "veg")
+            elif diet == "jain":
+                stmt = stmt.where(Dish.veg_type == "veg", Dish.jain_friendly.is_(True))
+            elif diet in {"egg", "eggetarian"}:
+                stmt = stmt.where(Dish.veg_type.in_(["veg", "egg"]))
+
             if sort_by == "price_asc":
                 stmt = stmt.order_by(Dish.price.asc(), Dish.rating.desc())
             elif sort_by == "price_desc":
@@ -433,39 +442,39 @@ def tool_search_available_dishes(
                 stmt = stmt.order_by(Dish.rating.desc(), Dish.price.asc())
 
             candidates = db.scalars(stmt).all()
-            all_matching = []
-            display_list = []
+            safe_offset = max(0, int(offset))
+            safe_limit = max(1, min(60, int(limit)))
+            matched_rows = []
+            display_rows = []
             seen_names = set()
             for d in candidates:
-                if diet == "nonveg" and d.veg_type != "nonveg":
-                    continue
-                elif diet and diet != "vegan" and not matches_diet(d.veg_type, d.jain_friendly, diet):
-                    continue
-                d_allergens = json.loads(d.allergens_json or "[]")
-                safety = check_allergen_safety(d_allergens, d.allergen_status, merged_excl, d.name)
-                if merged_excl and (not safety["safe"] or safety["status"] == "unknown"):
-                    continue
-                dd = cs._dish_dict(d, d.restaurant, merged_excl, user.lat if city else None, user.lng if city else None)
-                all_matching.append(dd)
+                if merged_excl:
+                    d_allergens = json.loads(d.allergens_json or "[]")
+                    safety = check_allergen_safety(d_allergens, d.allergen_status, merged_excl, d.name)
+                    if not safety["safe"] or safety["status"] == "unknown":
+                        continue
+                matched_rows.append(d)
                 if deduplicate:
                     base_key = (d.name.lower(), d.restaurant_id) if exact_price is not None else d.name.lower()
                     if base_key in seen_names:
                         continue
                     seen_names.add(base_key)
-                display_list.append(dd)
+                display_rows.append(d)
 
-            safe_offset = max(0, int(offset))
-            safe_limit = max(1, min(60, int(limit)))
-            results = display_list[safe_offset : safe_offset + safe_limit]
-            unique_rests = len({d["restaurant_id"] for d in all_matching})
+            # Serialize full dish dicts (images, safety, ETA) ONLY for the displayed page!
+            results = [
+                cs._dish_dict(d, d.restaurant, merged_excl, user.lat if city else None, user.lng if city else None)
+                for d in display_rows[safe_offset : safe_offset + safe_limit]
+            ]
+            unique_rests = len({d.restaurant_id for d in matched_rows})
             price_range = tool_get_catalog_price_range()
             return {
                 "ok": True,
                 "count": len(results),
-                "total_matching": len(all_matching),
-                "total_unique_display": len(display_list),
+                "total_matching": len(matched_rows),
+                "total_unique_display": len(display_rows),
                 "unique_restaurants": unique_rests,
-                "has_more": (safe_offset + len(results)) < len(display_list),
+                "has_more": (safe_offset + len(results)) < len(display_rows),
                 "dishes": results,
                 "catalog_min_price": price_range.get("min_price"),
                 "catalog_max_price": price_range.get("max_price"),
