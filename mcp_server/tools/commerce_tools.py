@@ -1,5 +1,7 @@
 """Functional MCP tools backed directly by the real Twiggy Genie commerce service.
 
+
+
 Per-user authentication is injected via `current_user_id_var` from the HTTP Bearer token
 middleware on `/mcp` so callers can never spoof another user's ID.
 """

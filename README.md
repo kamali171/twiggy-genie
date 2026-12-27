@@ -279,6 +279,8 @@ npm install
 npm run dev
 ```
 
+
+
 Open **`http://localhost:5173`** in your browser.
 
 ### Terminal 2 — Backend + Mounted `/mcp` (FastAPI, port 8000)

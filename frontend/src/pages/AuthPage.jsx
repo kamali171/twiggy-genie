@@ -387,7 +387,6 @@ export default function AuthPage({ onAuthenticated, bannerMessage, onClearBanner
                   </div>
                 </div>
 
-
                 <div>
                   <label className="block text-xs font-semibold text-forest-900 mb-1">
                     Password
